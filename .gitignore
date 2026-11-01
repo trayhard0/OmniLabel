@@ -19,31 +19,38 @@
 *.tar.gz
 *.rar
 
-# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
+# virtual machine crash logs
 hs_err_pid*
 replay_pid*
 
+# Secrets and environment
 client_secret*.json
 .env
-*.pkl
-__pycache__/
-node_modules/
+token*.json
+credentials.json
 
+# Python and ML models
+__pycache__/
+*.pyc
+*.pkl
+*.pickle
+*.joblib
+.pytest_cache/
+.venv/
+labeled_emails.csv
+ml-service/models/*.joblib
+
+# Node & Frontend
+node_modules/
+dist/
+
+# IDE files
 .idea/
 *.iml
 .vscode/
 
-token*.json
-*.pickle
-credentials.json
-
+# Build and Databases
 target/
-
-.venv/
-
-labeled_emails.csv
-
-dist/
 *.mv.db
-
+*.trace.db
 data/
