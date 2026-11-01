@@ -147,6 +147,13 @@ public class SmartLabelController {
                 log.warn("Failed to clear previous emails during label update for {}: {}", id, e.getMessage());
             }
         }
+        if (req.isResetModel()) {
+            try {
+                labelSyncService.resetFeedback(id);
+            } catch (Exception e) {
+                log.warn("Failed to reset negative feedback for label {}: {}", id, e.getMessage());
+            }
+        }
 
         SmartLabel saved = smartLabelRepository.save(label);
         return toDto(saved);
@@ -226,21 +233,31 @@ public class SmartLabelController {
                                  @RequestParam(defaultValue = "100") int maxCandidates,
                                  @RequestParam(defaultValue = "25") int targetMatches) {
         SseEmitter emitter = new SseEmitter(300_000L); // 5-minute timeout for extended deep syncs
+        java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        emitter.onCompletion(() -> cancelled.set(true));
+        emitter.onTimeout(() -> cancelled.set(true));
+        emitter.onError(e -> cancelled.set(true));
+
         new Thread(() -> {
             try {
                 labelSyncService.syncLabelWithProgress(id, maxCandidates, targetMatches, event -> {
+                    if (cancelled.get()) return;
                     try {
                         emitter.send(SseEmitter.event().data(event));
                     } catch (Exception e) {
-                        // Client closed or disconnected
+                        cancelled.set(true);
                     }
-                });
-                emitter.complete();
+                }, cancelled::get);
+                if (!cancelled.get()) {
+                    emitter.complete();
+                }
             } catch (Exception e) {
-                try {
-                    emitter.send(SseEmitter.event().name("error").data(e.getMessage()));
-                    emitter.completeWithError(e);
-                } catch (Exception ignored) {}
+                if (!cancelled.get()) {
+                    try {
+                        emitter.send(SseEmitter.event().name("error").data(e.getMessage() != null ? e.getMessage() : "Sync failed"));
+                        emitter.completeWithError(e);
+                    } catch (Exception ignored) {}
+                }
             }
         }, "sync-worker-" + id).start();
         return emitter;

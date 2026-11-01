@@ -1,11 +1,17 @@
 package com.hackathon.backend.service;
 
 import com.hackathon.backend.dto.EmailDto;
+import com.hackathon.backend.dto.SyncProgressEvent;
 import com.hackathon.backend.dto.SyncResultDto;
+import com.hackathon.backend.model.CachedEmail;
+import com.hackathon.backend.model.IgnoredEmail;
 import com.hackathon.backend.model.LabeledEmail;
 import com.hackathon.backend.model.SmartLabel;
+import com.hackathon.backend.repository.CachedEmailRepository;
+import com.hackathon.backend.repository.IgnoredEmailRepository;
 import com.hackathon.backend.repository.LabeledEmailRepository;
 import com.hackathon.backend.repository.SmartLabelRepository;
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -17,10 +23,9 @@ import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-
-import com.hackathon.backend.model.CachedEmail;
-import com.hackathon.backend.repository.CachedEmailRepository;
-import jakarta.annotation.PostConstruct;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 @Service
 public class LabelSyncService {
@@ -34,17 +39,20 @@ public class LabelSyncService {
     private final SmartLabelRepository smartLabelRepository;
     private final LabeledEmailRepository labeledEmailRepository;
     private final CachedEmailRepository cachedEmailRepository;
+    private final IgnoredEmailRepository ignoredEmailRepository;
 
     public LabelSyncService(GmailClient gmailClient,
                             MlClient mlClient,
                             SmartLabelRepository smartLabelRepository,
                             LabeledEmailRepository labeledEmailRepository,
-                            CachedEmailRepository cachedEmailRepository) {
+                            CachedEmailRepository cachedEmailRepository,
+                            IgnoredEmailRepository ignoredEmailRepository) {
         this.gmailClient = gmailClient;
         this.mlClient = mlClient;
         this.smartLabelRepository = smartLabelRepository;
         this.labeledEmailRepository = labeledEmailRepository;
         this.cachedEmailRepository = cachedEmailRepository;
+        this.ignoredEmailRepository = ignoredEmailRepository;
     }
 
     @PostConstruct
@@ -65,17 +73,28 @@ public class LabelSyncService {
     }
 
     public SyncResultDto syncLabel(Long labelId, int max) {
-        return syncLabelWithProgress(labelId, max, 25, null);
+        return syncLabelWithProgress(labelId, max, 25, null, () -> false);
     }
 
     public SyncResultDto syncLabelWithProgress(Long labelId, int maxCandidates, int targetMatches,
-                                               java.util.function.Consumer<com.hackathon.backend.dto.SyncProgressEvent> progressListener) {
+                                               Consumer<SyncProgressEvent> progressListener) {
+        return syncLabelWithProgress(labelId, maxCandidates, targetMatches, progressListener, () -> false);
+    }
+
+    public SyncResultDto syncLabelWithProgress(Long labelId, int maxCandidates, int targetMatches,
+                                               Consumer<SyncProgressEvent> progressListener,
+                                               BooleanSupplier isCancelled) {
         SmartLabel label = smartLabelRepository.findById(labelId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
 
         // Existing stored count for this label
         long existingCount = labeledEmailRepository.countBySmartLabelId(label.getId());
         int currentTotalMatched = (int) existingCount;
+
+        // Collect all IDs untagged by user for this label so they are NEVER re-added
+        Set<String> ignoredIds = ignoredEmailRepository.findBySmartLabelId(label.getId()).stream()
+                .map(IgnoredEmail::getEmailId)
+                .collect(Collectors.toSet());
 
         // Ensure the label is created in Gmail now that the user has triggered a sync
         String gmailLabelName = label.getGmailLabelName();
@@ -87,7 +106,7 @@ public class LabelSyncService {
 
         // Emit instant "init" event so the drawer appears on the frontend with 0 delay!
         if (progressListener != null) {
-            progressListener.accept(new com.hackathon.backend.dto.SyncProgressEvent(
+            progressListener.accept(new SyncProgressEvent(
                     "init",
                     0,
                     currentTotalMatched,
@@ -111,14 +130,14 @@ public class LabelSyncService {
         int[] fallbackCountArr = new int[]{0};
         String[] queryWarningArr = new String[]{null};
 
-        List<com.hackathon.backend.dto.EmailAuditDto> auditList = new java.util.ArrayList<>();
-        List<String> newlyMatchedIds = new java.util.ArrayList<>();
+        List<com.hackathon.backend.dto.EmailAuditDto> auditList = new ArrayList<>();
+        List<String> newlyMatchedIds = new ArrayList<>();
 
         final int BATCH_SIZE = 6;
-        List<EmailDto> pendingBatch = new java.util.ArrayList<>(BATCH_SIZE);
+        List<EmailDto> pendingBatch = new ArrayList<>(BATCH_SIZE);
 
-        java.util.function.Consumer<List<EmailDto>> flushBatch = (batchToProcess) -> {
-            if (batchToProcess.isEmpty()) return;
+        Consumer<List<EmailDto>> flushBatch = (batchToProcess) -> {
+            if (batchToProcess.isEmpty() || isCancelled.getAsBoolean()) return;
             try {
                 List<MlClient.EmailBatchItem> items = batchToProcess.stream()
                         .map(d -> new MlClient.EmailBatchItem(d.id(), d.from(), d.subject(), d.snippet(), d.isPromotional()))
@@ -130,14 +149,15 @@ public class LabelSyncService {
                         items
                 );
 
-                java.util.Map<String, MlClient.BatchItemResult> resultMap = results.stream()
-                        .collect(java.util.stream.Collectors.toMap(
+                Map<String, MlClient.BatchItemResult> resultMap = results.stream()
+                        .collect(Collectors.toMap(
                                 MlClient.BatchItemResult::id,
                                 r -> r,
                                 (existing, replacement) -> existing
                         ));
 
                 for (EmailDto dto : batchToProcess) {
+                    if (isCancelled.getAsBoolean()) break;
                     evaluated[0]++;
                     MlClient.BatchItemResult res = resultMap.get(dto.id());
                     boolean isMatch = res != null && res.is_match();
@@ -191,10 +211,10 @@ public class LabelSyncService {
                     ));
 
                     if (progressListener != null) {
-                        progressListener.accept(new com.hackathon.backend.dto.SyncProgressEvent(
+                        progressListener.accept(new SyncProgressEvent(
                                 "progress",
                                 alreadyStored[0] + evaluated[0],
-                                alreadyStored[0] + matched[0],
+                                currentTotalMatchedArr[0],
                                 scanTarget[0],
                                 dto.subject(),
                                 dto.from(),
@@ -204,11 +224,6 @@ public class LabelSyncService {
                                 auditSource,
                                 null
                         ));
-
-                        // Smooth micro-pacing (20ms) between items so the drawer animates continuously
-                        try {
-                            java.lang.Thread.sleep(20);
-                        } catch (InterruptedException ignored) {}
                     }
                 }
             } catch (Exception e) {
@@ -249,7 +264,40 @@ public class LabelSyncService {
                         }
                     },
                     dto -> {
+                        if (isCancelled.getAsBoolean()) return;
                         try {
+                            // Check if user previously untagged / rejected this email
+                            if (ignoredIds.contains(dto.id())) {
+                                alreadyStored[0]++;
+                                auditList.add(new com.hackathon.backend.dto.EmailAuditDto(
+                                        dto.id(),
+                                        dto.from(),
+                                        dto.subject(),
+                                        false,
+                                        0.1,
+                                        0.0,
+                                        "ignored",
+                                        "Untagged by user (negative feedback)"
+                                ));
+
+                                if (progressListener != null) {
+                                    progressListener.accept(new SyncProgressEvent(
+                                            "progress",
+                                            alreadyStored[0] + evaluated[0],
+                                            currentTotalMatchedArr[0],
+                                            scanTarget[0],
+                                            dto.subject(),
+                                            dto.from(),
+                                            false,
+                                            0.1,
+                                            0.0,
+                                            "ignored",
+                                            null
+                                    ));
+                                }
+                                return;
+                            }
+
                             long iterationStart = System.nanoTime();
                             boolean isAlreadyStored = labeledEmailRepository.existsByIdAndSmartLabelId(dto.id(), label.getId());
                             double rawCacheMs = (System.nanoTime() - iterationStart) / 1_000_000.0;
@@ -270,10 +318,10 @@ public class LabelSyncService {
                                 ));
 
                                 if (progressListener != null) {
-                                    progressListener.accept(new com.hackathon.backend.dto.SyncProgressEvent(
+                                    progressListener.accept(new SyncProgressEvent(
                                             "progress",
                                             alreadyStored[0] + evaluated[0],
-                                            alreadyStored[0] + matched[0],
+                                            currentTotalMatchedArr[0],
                                             scanTarget[0],
                                             dto.subject(),
                                             dto.from(),
@@ -298,11 +346,11 @@ public class LabelSyncService {
                     },
                     () -> {
                         // Heartbeat callback: emitted if consumer is waiting on network I/O from Gmail API
-                        if (progressListener != null) {
-                            progressListener.accept(new com.hackathon.backend.dto.SyncProgressEvent(
+                        if (progressListener != null && !isCancelled.getAsBoolean()) {
+                            progressListener.accept(new SyncProgressEvent(
                                     "progress",
                                     alreadyStored[0] + evaluated[0],
-                                    alreadyStored[0] + matched[0],
+                                    currentTotalMatchedArr[0],
                                     scanTarget[0],
                                     "Downloading candidate batch from Gmail...",
                                     "Gmail Sync",
@@ -316,18 +364,25 @@ public class LabelSyncService {
                     }
             );
 
-            // Flush any remaining candidate emails in the buffer (handles batch sizes < 32 and trailing items)
-            if (!pendingBatch.isEmpty()) {
+            // Flush any remaining candidate emails in the buffer
+            if (!pendingBatch.isEmpty() && !isCancelled.getAsBoolean()) {
                 flushBatch.accept(pendingBatch);
             }
         } catch (Exception e) {
-            if (!pendingBatch.isEmpty()) {
+            if (!pendingBatch.isEmpty() && !isCancelled.getAsBoolean()) {
                 try {
                     flushBatch.accept(pendingBatch);
                 } catch (Exception ignored) {}
             }
-            log.error("Failed to fetch Gmail messages for label {}: {}", label.getName(), e.getMessage());
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Gmail fetch failed: " + e.getMessage(), e);
+            if (!isCancelled.getAsBoolean()) {
+                log.error("Failed to fetch Gmail messages for label {}: {}", label.getName(), e.getMessage());
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Gmail fetch failed: " + e.getMessage(), e);
+            }
+        }
+
+        if (isCancelled.getAsBoolean()) {
+            log.info("Sync cancelled by user for label {}", label.getName());
+            return new SyncResultDto(scanTarget[0], evaluated[0], matched[0], alreadyStored[0]);
         }
 
         // Flush database changes
@@ -335,16 +390,16 @@ public class LabelSyncService {
 
         // 1. Emit "complete" event IMMEDIATELY so the audit report appears with 0ms delay!
         if (progressListener != null) {
-            progressListener.accept(new com.hackathon.backend.dto.SyncProgressEvent(
+            progressListener.accept(new SyncProgressEvent(
                     "complete",
                     alreadyStored[0] + evaluated[0],
-                    alreadyStored[0] + matched[0],
+                    currentTotalMatchedArr[0],
                     scanTarget[0],
                     null,
                     null,
                     false,
                     0,
-                    0.5,
+                    0.95,
                     null,
                     "Sync complete. " + matched[0] + " new emails labeled.",
                     auditList,
@@ -354,15 +409,14 @@ public class LabelSyncService {
             ));
         }
 
-        // 2. Perform Gmail API batch labeling asynchronously in background pool so user is never blocked
-        List<String> allMatchingIds = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(label.getId())
-                .stream().map(LabeledEmail::getId).collect(java.util.stream.Collectors.toList());
-        if (!allMatchingIds.isEmpty()) {
+        // 2. Perform Gmail API batch labeling ONLY for newly matched emails asynchronously
+        if (!newlyMatchedIds.isEmpty()) {
             final String gLabel = label.getGmailLabelName();
+            final List<String> toTag = new ArrayList<>(newlyMatchedIds);
             GMAIL_TAGGING_POOL.submit(() -> {
-                log.info("Async batch syncing all {} matching emails to Gmail under '{}'...", allMatchingIds.size(), gLabel);
+                log.info("Async batch syncing {} newly matched emails to Gmail under '{}'...", toTag.size(), gLabel);
                 try {
-                    gmailClient.batchAddLabel(allMatchingIds, gLabel);
+                    gmailClient.batchAddLabel(toTag, gLabel);
                 } catch (Exception e) {
                     log.warn("Async Gmail batch labeling error: {}", e.getMessage());
                 }
@@ -385,13 +439,24 @@ public class LabelSyncService {
         LabeledEmail email = labeledEmailRepository.findByIdAndSmartLabelId(messageId, labelId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Email not found under label: " + messageId));
 
-        // 1. Remove label from Gmail
+        // 1. Log negative feedback so this email is NEVER re-tagged on future syncs
+        if (!ignoredEmailRepository.existsByEmailIdAndSmartLabelId(messageId, labelId)) {
+            ignoredEmailRepository.save(new IgnoredEmail(messageId, labelId));
+        }
+
+        // 2. Remove label from Gmail
         gmailClient.removeLabel(messageId, label.getGmailLabelName());
 
-        // 2. Remove from database
+        // 3. Remove from database
         labeledEmailRepository.delete(email);
 
-        log.info("Untagged email {} from label {}", messageId, label.getName());
+        log.info("Untagged email {} from label {} and recorded negative feedback", messageId, label.getName());
+    }
+
+    @Transactional
+    public void resetFeedback(Long labelId) {
+        ignoredEmailRepository.deleteBySmartLabelId(labelId);
+        log.info("Cleared negative feedback exclusions for label id {}", labelId);
     }
 
     @Transactional
@@ -400,7 +465,7 @@ public class LabelSyncService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
 
         List<LabeledEmail> emails = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(labelId);
-        List<String> ids = emails.stream().map(LabeledEmail::getId).collect(java.util.stream.Collectors.toList());
+        List<String> ids = emails.stream().map(LabeledEmail::getId).collect(Collectors.toList());
 
         // 1. Batch remove label from Gmail
         if (!ids.isEmpty()) {
@@ -414,7 +479,7 @@ public class LabelSyncService {
         return ids.size();
     }
 
-    public static final java.util.Set<String> DEFAULT_SLUGS = java.util.Set.of("jobs", "orders", "appointments", "school");
+    public static final Set<String> DEFAULT_SLUGS = Set.of("jobs", "orders", "appointments", "school");
 
     public record PresetDefinition(String slug, String name, String gmailLabelName, String icon, String prompt, String gmailQuery) {}
 
@@ -455,7 +520,7 @@ public class LabelSyncService {
 
     @Transactional
     public List<SmartLabel> hardResetTracking(boolean clearEmails) {
-        log.info("Executing comprehensive hard reset (clearEmails={}, wiping cache, DB, and deleting all tracked labels from Gmail)...", clearEmails);
+        log.info("Executing comprehensive hard reset (clearEmails={}, wiping cache, DB, and deleting tracked labels from Gmail)...", clearEmails);
 
         // 1. Wipe the global email cache database table
         try {
@@ -466,16 +531,23 @@ public class LabelSyncService {
             log.warn("Failed to clear email cache DB: {}", e.getMessage());
         }
 
-        // 3. Clear all labeled emails from database
+        // 2. Wipe negative feedback exclusions
         try {
-            long labeledCount = labeledEmailRepository.count();
-            labeledEmailRepository.deleteAll();
-            log.info("Wiped labeled emails table (cleared {} associations)", labeledCount);
-        } catch (Exception e) {
-            log.warn("Failed to clear labeled emails DB: {}", e.getMessage());
+            ignoredEmailRepository.deleteAll();
+        } catch (Exception ignored) {}
+
+        // 3. Clear all labeled emails from database if requested
+        if (clearEmails) {
+            try {
+                long labeledCount = labeledEmailRepository.count();
+                labeledEmailRepository.deleteAll();
+                log.info("Wiped labeled emails table (cleared {} associations)", labeledCount);
+            } catch (Exception e) {
+                log.warn("Failed to clear labeled emails DB: {}", e.getMessage());
+            }
         }
 
-        // 4. Collect all tracked label names and completely delete them from Gmail itself
+        // 4. Collect tracked label names and delete only those tracked from Gmail
         Set<String> labelsToDeleteFromGmail = new HashSet<>();
         List<SmartLabel> allLabels = smartLabelRepository.findAll();
         for (SmartLabel label : allLabels) {
@@ -486,16 +558,6 @@ public class LabelSyncService {
                 labelsToDeleteFromGmail.add(label.getName().trim());
             }
         }
-        for (PresetDefinition preset : ORIGINAL_PRESETS) {
-            labelsToDeleteFromGmail.add(preset.name());
-            labelsToDeleteFromGmail.add(preset.gmailLabelName());
-        }
-        labelsToDeleteFromGmail.addAll(List.of(
-                "Job Applications", "Job Application", "Jobs",
-                "Orders & Tracking", "Orders",
-                "Appointments", "Appointment",
-                "School & Courses", "School"
-        ));
 
         try {
             gmailClient.deleteAllMatchingLabels(labelsToDeleteFromGmail);
@@ -540,7 +602,7 @@ public class LabelSyncService {
         }
         smartLabelRepository.flush();
 
-        log.info("Hard reset complete: DB reset, ML reset, Gmail labels deleted, presets restored cleanly.");
+        log.info("Hard reset complete: DB reset, negative feedback reset, Gmail labels cleaned, presets restored cleanly.");
         return restored;
     }
 
@@ -556,4 +618,3 @@ public class LabelSyncService {
         return Instant.now();
     }
 }
-

@@ -1,4 +1,5 @@
 import time
+from contextlib import asynccontextmanager
 from typing import List
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -7,7 +8,19 @@ from pydantic import BaseModel
 import embedder
 import classifier
 
-app = FastAPI(title="OmniLabel ML Service", version="3.2.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        print("[OmniLabel] Initializing local Sentence Transformer, Negative Anchors & State Vectors...")
+        embedder.get_embedder()
+        classifier.get_negative_vectors()
+        classifier.get_state_vectors()
+        print("[OmniLabel] ML Service ready (Dynamic Metadata Affinity + Pragmatic State Projection).")
+    except Exception as e:
+        print(f"[OmniLabel] Warning during startup: {e}")
+    yield
+
+app = FastAPI(title="OmniLabel ML Service", version="3.2.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -59,17 +72,6 @@ class BatchClassifyResponse(BaseModel):
     results: List[BatchItemResult]
     batch_latency_ms: int
     batch_size: int
-
-@app.on_event("startup")
-def startup_event():
-    try:
-        print("[OmniLabel] Initializing local Sentence Transformer, Negative Anchors & State Vectors...")
-        embedder.get_embedder()
-        classifier.get_negative_vectors()
-        classifier.get_state_vectors()
-        print("[OmniLabel] ML Service ready (Dynamic Metadata Affinity + Pragmatic State Projection).")
-    except Exception as e:
-        print(f"[OmniLabel] Warning during startup: {e}")
 
 @app.get("/health")
 def health():

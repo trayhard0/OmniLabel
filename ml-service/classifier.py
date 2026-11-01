@@ -168,7 +168,7 @@ def classify_batch(
         # - In promotional categories (affinity_delta > 0, e.g. Coupons, Deals), apply positive boost
         # Non-promotional emails (real jobs, bank alerts, receipts) get ZERO penalty.
         if is_promotional:
-            meta_adj = 0.08 if affinity_delta > 0 else -0.10
+            meta_adj = METADATA_PROMO_WEIGHT if affinity_delta > 0 else -METADATA_PROMO_WEIGHT
         else:
             meta_adj = 0.0
 
@@ -177,9 +177,9 @@ def classify_batch(
         state_adj = 0.0
         if is_promotional:
             if affinity_delta < 0 and state_bias < 0:
-                state_adj = -min(0.04, -state_bias * 0.4)
+                state_adj = -min(SOLICITATION_PENALTY_WEIGHT, -state_bias * 0.4)
             elif affinity_delta > 0 and state_bias < 0:
-                state_adj = min(0.04, -state_bias * 0.4)
+                state_adj = min(SOLICITATION_PENALTY_WEIGHT, -state_bias * 0.4)
 
         effective_score = raw_sim + meta_adj + state_adj
 
@@ -198,7 +198,8 @@ def classify_batch(
             conf = round(max(0.05, 0.35 - (max_neg - effective_score) * 0.30), 2)
         else:
             norm_sim = max(0.0, effective_score)
-            conf = round(max(0.05, (norm_sim / SEMANTIC_MATCH_THRESHOLD) * 0.49), 2)
+            threshold_denom = max(SEMANTIC_MATCH_THRESHOLD, 0.01)
+            conf = round(max(0.05, (norm_sim / threshold_denom) * 0.49), 2)
 
         results.append({
             "id": e.get("id", f"item-{i}"),

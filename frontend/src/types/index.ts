@@ -71,6 +71,8 @@ export type UpdateLabelRequest = {
   prompt: string;
   icon?: string;
   gmailQuery?: string;
+  resetModel?: boolean;
   isResetModel?: boolean;
+  clearExistingEmails?: boolean;
   isClearExistingEmails?: boolean;
 };

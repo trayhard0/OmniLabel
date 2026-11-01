@@ -46,18 +46,24 @@ export function syncLabelStream(
     }
   };
 
-  es.onerror = (e) => {
+  es.addEventListener("error", (e: any) => {
     if (isDone) return;
-    // When server completes or closes normally, browser triggers error event with CLOSED readyState
+    if (e.data) {
+      isDone = true;
+      es.close();
+      onError(new Error(typeof e.data === "string" ? e.data : "Sync stream error"));
+      return;
+    }
     if (es.readyState === EventSource.CLOSED) {
       isDone = true;
       es.close();
       onDone();
       return;
     }
+    isDone = true;
     es.close();
-    onError(e);
-  };
+    onError(new Error("Sync stream disconnected"));
+  });
 
   return () => {
     isDone = true;

@@ -1,6 +1,6 @@
 import React from "react";
 import type { SyncProgressEvent } from "../types";
-import { RefreshIcon, CloseIcon, SparklesIcon, CheckIcon } from "./Icons";
+import { RefreshIcon, CheckIcon } from "./Icons";
 import { decodeHtmlEntities } from "../utils/format";
 
 interface SyncProgressDrawerProps {
@@ -15,24 +15,33 @@ export function SyncProgressDrawer({ progress, onStop, labelName }: SyncProgress
   const targetCandidates = typeof progress.targetMatches === "number" && !isNaN(progress.targetMatches)
     ? Math.max(progress.targetMatches, 1)
     : 100;
-  const pct = Math.min(100, Math.round((progress.evaluated / targetCandidates) * 100));
+  const isComplete = progress.type === "complete";
+  const pct = isComplete
+    ? 100
+    : Math.min(100, Math.round((progress.evaluated / targetCandidates) * 100));
 
   return (
     <div className="w-96 bg-[#18181b] border border-[#2e2e33] rounded-xl shadow-2xl p-4 text-[#f4f4f5] pointer-events-auto animate-in fade-in slide-in-from-bottom-4 duration-200">
       {/* Header */}
       <div className="flex items-center justify-between pb-3 border-b border-[#27272a]">
         <div className="flex items-center gap-2">
-          <RefreshIcon className="w-4 h-4 text-indigo-400 animate-spin" />
+          {isComplete ? (
+            <CheckIcon className="w-4 h-4 text-emerald-400" />
+          ) : (
+            <RefreshIcon className="w-4 h-4 text-indigo-400 animate-spin" />
+          )}
           <span className="text-xs font-semibold text-white">
-            Scanning for "{labelName}"
+            {isComplete ? `Sync Complete: "${labelName}"` : `Scanning for "${labelName}"`}
           </span>
         </div>
-        <button
-          onClick={onStop}
-          className="text-xs text-[#71717a] hover:text-white px-2 py-0.5 rounded bg-[#27272a] hover:bg-[#3f3f46] transition-colors"
-        >
-          Stop
-        </button>
+        {!isComplete && (
+          <button
+            onClick={onStop}
+            className="text-xs text-[#71717a] hover:text-white px-2 py-0.5 rounded bg-[#27272a] hover:bg-[#3f3f46] transition-colors"
+          >
+            Stop
+          </button>
+        )}
       </div>
 
       {/* Main Counter & Bar */}
@@ -143,4 +152,3 @@ export function SyncProgressDrawer({ progress, onStop, labelName }: SyncProgress
     </div>
   );
 }
-

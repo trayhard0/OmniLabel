@@ -32,7 +32,7 @@ public class DatabaseSeeder implements CommandLineRunner {
             jdbcTemplate.execute("ALTER TABLE smart_labels DROP COLUMN IF EXISTS last_trained_at");
             try {
                 jdbcTemplate.execute("ALTER TABLE cached_emails ADD COLUMN IF NOT EXISTS is_promotional BOOLEAN DEFAULT FALSE");
-                jdbcTemplate.execute("UPDATE cached_emails SET is_promotional = FALSE");
+                jdbcTemplate.execute("UPDATE cached_emails SET is_promotional = FALSE WHERE is_promotional IS NULL");
             } catch (Exception ignored) {}
             log.info("Database schema verified: obsolete linear model columns pruned and cache columns verified.");
         } catch (Exception e) {

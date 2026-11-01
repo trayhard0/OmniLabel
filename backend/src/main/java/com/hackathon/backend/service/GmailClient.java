@@ -63,10 +63,14 @@ public class GmailClient {
                 String url = authorizationUrl.build();
                 log.info("Google OAuth URL: {}", url);
                 try {
-                    if (System.getProperty("os.name", "").toLowerCase().contains("win")) {
-                        new ProcessBuilder("cmd", "/c", "start", "\"\"", url).start();
-                    } else if (java.awt.Desktop.isDesktopSupported() && java.awt.Desktop.getDesktop().isSupported(java.awt.Desktop.Action.BROWSE)) {
+                    if (java.awt.Desktop.isDesktopSupported() && java.awt.Desktop.getDesktop().isSupported(java.awt.Desktop.Action.BROWSE)) {
                         java.awt.Desktop.getDesktop().browse(java.net.URI.create(url));
+                    } else if (System.getProperty("os.name", "").toLowerCase().contains("win")) {
+                        new ProcessBuilder("rundll32", "url.dll,FileProtocolHandler", url).start();
+                    } else if (System.getProperty("os.name", "").toLowerCase().contains("mac")) {
+                        new ProcessBuilder("open", url).start();
+                    } else {
+                        new ProcessBuilder("xdg-open", url).start();
                     }
                 } catch (Exception e) {
                     log.warn("Could not auto-launch browser: {}", e.getMessage());

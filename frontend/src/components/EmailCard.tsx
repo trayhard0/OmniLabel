@@ -20,7 +20,8 @@ export function EmailCard({ email, onUntag, isUntagging = false }: EmailCardProp
   const formattedDate = (() => {
     try {
       if (!email.emailDate) return "Recent";
-      const d = new Date(email.emailDate);
+      const num = Number(email.emailDate);
+      const d = !isNaN(num) && num > 10000000000 ? new Date(num) : new Date(email.emailDate);
       if (isNaN(d.getTime())) return "Recent";
       return d.toLocaleDateString("en-US", {
         month: "short",

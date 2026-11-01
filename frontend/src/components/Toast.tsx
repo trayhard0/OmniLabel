@@ -12,6 +12,14 @@ interface ToastProps {
   onDismiss: (id: string) => void;
 }
 
+function AlertIcon({ className = "w-3.5 h-3.5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
+    </svg>
+  );
+}
+
 export function ToastContainer({ toasts, onDismiss }: ToastProps) {
   if (toasts.length === 0) return null;
 
@@ -32,7 +40,11 @@ export function ToastContainer({ toasts, onDismiss }: ToastProps) {
                   : "bg-emerald-500/10 text-emerald-400"
               }`}
             >
-              <CheckIcon className="w-3.5 h-3.5" />
+              {t.type === "error" ? (
+                <AlertIcon className="w-3.5 h-3.5" />
+              ) : (
+                <CheckIcon className="w-3.5 h-3.5" />
+              )}
             </div>
             <span>{t.text}</span>
           </div>
@@ -48,4 +60,3 @@ export function ToastContainer({ toasts, onDismiss }: ToastProps) {
     </div>
   );
 }
-

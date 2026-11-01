@@ -13,7 +13,7 @@ interface EmailListProps {
   onViewAudit?: () => void;
   hasAudit?: boolean;
   isSyncing: boolean;
-  onSync: () => void;
+  onSync: (maxCandidates?: number) => void;
   labelName: string;
 }
 
