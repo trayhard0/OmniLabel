@@ -273,13 +273,13 @@ export default function App() {
   // Remove tracking for a smart label
   const handleDeleteLabel = async (label: SmartLabel) => {
     const confirmed = window.confirm(
-      `Stop tracking "${label.name}"?\n\nThis will permanently delete this category, delete its trained ML model, and remove the "${label.gmailLabelName}" label from Gmail.`
+      `Stop tracking "${label.name}"?\n\nThis will permanently delete this category and remove the "${label.gmailLabelName}" label from Gmail.`
     );
     if (!confirmed) return;
 
     try {
       await api.deleteLabel(label.id);
-      addToast(`Stopped tracking "${label.name}" and removed model & label`, "info");
+      addToast(`Stopped tracking "${label.name}" and removed Gmail label`, "info");
       const remaining = labels.filter((l) => l.id !== label.id);
       setLabels(remaining);
       if (activeLabelId === label.id) {

@@ -107,7 +107,7 @@ export function CreateLabelModal({ isOpen, onClose, onCreate }: CreateLabelModal
               className="w-full bg-[#121214] border border-[#27272a] rounded-md px-3 py-2 text-xs text-white placeholder-[#52525b] focus:outline-none focus:border-indigo-500 font-mono"
             />
             <p className="mt-1 text-[11px] text-[#71717a]">
-              Used to instantly pull candidates from past emails before the local model is trained.
+              Used to quickly pre-filter candidate emails from Gmail before semantic evaluation.
             </p>
           </div>
 

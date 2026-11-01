@@ -40,7 +40,7 @@ export function HardResetModal({
             </div>
             <div>
               <h2 className="text-sm font-semibold text-white">Full System Hard Reset</h2>
-              <p className="text-[11px] text-[#71717a]">Wipes cache, databases, models & restores 4 defaults</p>
+              <p className="text-[11px] text-[#71717a]">Wipes cache, databases & restores 4 defaults</p>
             </div>
           </div>
           <button
@@ -63,13 +63,13 @@ export function HardResetModal({
               <span>🧹</span> <span>Clears all database records & global email cache table</span>
             </div>
             <div className="flex items-center gap-2 text-white">
-              <span>🧠</span> <span>Deletes all trained ML models & training datasets</span>
+              <span>⚡</span> <span>Resets all classification records & evaluation history</span>
             </div>
             <div className="flex items-center gap-2 text-white">
               <span>🏷️</span> <span>Deletes all tracked category labels from Gmail itself</span>
             </div>
             <div className="flex items-center gap-2 text-white">
-              <span>🔄</span> <span>Restores the 4 canonical presets in clean untrained state</span>
+              <span>🔄</span> <span>Restores the 4 canonical presets to default settings</span>
             </div>
           </div>
 
@@ -111,7 +111,7 @@ export function HardResetModal({
                 Clear all synced emails & wipe cache DB
               </span>
               <span className="text-[#71717a]">
-                Deletes tracked labels from Gmail, wipes local cache & DBs, and resets sample counters to 0/25.
+                Deletes tracked labels from Gmail, wipes local cache & databases.
               </span>
             </div>
           </label>

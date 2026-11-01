@@ -114,6 +114,110 @@ public class LabelSyncService {
         List<com.hackathon.backend.dto.EmailAuditDto> auditList = new java.util.ArrayList<>();
         List<String> newlyMatchedIds = new java.util.ArrayList<>();
 
+        final int BATCH_SIZE = 6;
+        List<EmailDto> pendingBatch = new java.util.ArrayList<>(BATCH_SIZE);
+
+        java.util.function.Consumer<List<EmailDto>> flushBatch = (batchToProcess) -> {
+            if (batchToProcess.isEmpty()) return;
+            try {
+                List<MlClient.EmailBatchItem> items = batchToProcess.stream()
+                        .map(d -> new MlClient.EmailBatchItem(d.id(), d.from(), d.subject(), d.snippet(), d.isPromotional()))
+                        .toList();
+
+                List<MlClient.BatchItemResult> results = mlClient.classifyBatch(
+                        label.getSlug(),
+                        label.getPrompt(),
+                        items
+                );
+
+                java.util.Map<String, MlClient.BatchItemResult> resultMap = results.stream()
+                        .collect(java.util.stream.Collectors.toMap(
+                                MlClient.BatchItemResult::id,
+                                r -> r,
+                                (existing, replacement) -> existing
+                        ));
+
+                for (EmailDto dto : batchToProcess) {
+                    evaluated[0]++;
+                    MlClient.BatchItemResult res = resultMap.get(dto.id());
+                    boolean isMatch = res != null && res.is_match();
+                    double conf = res != null && res.confidence() > 0 ? res.confidence() : (isMatch ? 0.95 : 0.10);
+                    double itemLatency = res != null && res.latency_ms() > 0 ? res.latency_ms() : 1.0;
+                    String auditSource = (res != null && res.source() != null && !res.source().isBlank())
+                            ? res.source()
+                            : "sentence-transformer";
+
+                    Instant emailTimestamp = dto.internalDate() > 0
+                            ? Instant.ofEpochMilli(dto.internalDate())
+                            : parseDate(dto.date());
+
+                    // Save to global cache so future syncs across any label never need to re-download from Gmail
+                    try {
+                        if (!cachedEmailRepository.existsById(dto.id())) {
+                            cachedEmailRepository.save(new CachedEmail(dto.id(), dto.from(), dto.subject(), dto.snippet(), emailTimestamp, dto.isPromotional()));
+                        }
+                    } catch (Exception ignored) {}
+
+                    if (isMatch) {
+                        LabeledEmail record = new LabeledEmail(
+                                dto.id(),
+                                label,
+                                dto.from(),
+                                dto.subject(),
+                                dto.snippet(),
+                                emailTimestamp,
+                                (float) conf,
+                                auditSource
+                        );
+                        labeledEmailRepository.save(record);
+                        matched[0]++;
+                        currentTotalMatchedArr[0]++;
+                        newlyMatchedIds.add(dto.id());
+                    }
+
+                    String detailText = (res != null && res.is_noise())
+                            ? "Filtered (Promotional/Marketing Noise)"
+                            : "Confidence: " + Math.round(conf * 100) + "%";
+
+                    auditList.add(new com.hackathon.backend.dto.EmailAuditDto(
+                            dto.id(),
+                            dto.from(),
+                            dto.subject(),
+                            isMatch,
+                            itemLatency,
+                            conf,
+                            auditSource,
+                            detailText
+                    ));
+
+                    if (progressListener != null) {
+                        progressListener.accept(new com.hackathon.backend.dto.SyncProgressEvent(
+                                "progress",
+                                alreadyStored[0] + evaluated[0],
+                                alreadyStored[0] + matched[0],
+                                scanTarget[0],
+                                dto.subject(),
+                                dto.from(),
+                                isMatch,
+                                itemLatency,
+                                conf,
+                                auditSource,
+                                null
+                        ));
+
+                        // Smooth micro-pacing (20ms) between items so the drawer animates continuously
+                        try {
+                            java.lang.Thread.sleep(20);
+                        } catch (InterruptedException ignored) {}
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("Error processing batch of {} emails for label {}: {}", batchToProcess.size(), label.getName(), e.getMessage());
+            } finally {
+                batchToProcess.clear();
+            }
+        };
+
         try {
             gmailClient.streamRecentEmails(
                     maxCandidates,
@@ -123,8 +227,9 @@ public class LabelSyncService {
                         var cached = cachedEmailRepository.findById(msgId);
                         if (cached.isPresent()) {
                             var ce = cached.get();
+                            boolean isPromo = ce.getIsPromotional() != null ? ce.getIsPromotional() : false;
                             return new EmailDto(ce.getId(), ce.getSender(), ce.getSubject(), ce.getSnippet(), "",
-                                    ce.getEmailDate() != null ? ce.getEmailDate().toEpochMilli() : 0L);
+                                    ce.getEmailDate() != null ? ce.getEmailDate().toEpochMilli() : 0L, isPromo);
                         }
                         // 2. Check labeled emails
                         return labeledEmailRepository.findFirstById(msgId).map(le ->
@@ -182,81 +287,13 @@ public class LabelSyncService {
                                 return;
                             }
 
-                            evaluated[0]++;
-                            MlClient.ClassifyResponse res = mlClient.classify(
-                                    label.getSlug(),
-                                    label.getPrompt(),
-                                    dto.from(),
-                                    dto.subject(),
-                                    dto.snippet()
-                            );
-
-                            double conf = res.confidence() > 0 ? res.confidence() : (res.is_match() ? 0.95 : 0.10);
-
-                            String auditSource = (res.source() != null && !res.source().isBlank())
-                                    ? res.source()
-                                    : "sentence-transformer";
-
-                            Instant emailTimestamp = dto.internalDate() > 0
-                                    ? Instant.ofEpochMilli(dto.internalDate())
-                                    : parseDate(dto.date());
-
-                            // Save to global cache so future syncs across any label never need to re-download from Gmail
-                            try {
-                                if (!cachedEmailRepository.existsById(dto.id())) {
-                                    cachedEmailRepository.save(new CachedEmail(dto.id(), dto.from(), dto.subject(), dto.snippet(), emailTimestamp));
-                                }
-                            } catch (Exception ignored) {}
-
-                            if (res.is_match()) {
-                                LabeledEmail record = new LabeledEmail(
-                                        dto.id(),
-                                        label,
-                                        dto.from(),
-                                        dto.subject(),
-                                        dto.snippet(),
-                                        emailTimestamp,
-                                        (float) conf,
-                                        auditSource
-                                );
-                                labeledEmailRepository.save(record);
-                                matched[0]++;
-                                currentTotalMatchedArr[0]++;
-                                newlyMatchedIds.add(dto.id());
+                            // Buffer candidate for batch vectorization
+                            pendingBatch.add(dto);
+                            if (pendingBatch.size() >= BATCH_SIZE) {
+                                flushBatch.accept(pendingBatch);
                             }
-
-                            double trueIterationMs = Math.round(((System.nanoTime() - iterationStart) / 1_000_000.0) * 10.0) / 10.0;
-                            if (trueIterationMs <= 0.0) trueIterationMs = 1.0;
-
-                            auditList.add(new com.hackathon.backend.dto.EmailAuditDto(
-                                    dto.id(),
-                                    dto.from(),
-                                    dto.subject(),
-                                    res.is_match(),
-                                    trueIterationMs,
-                                    conf,
-                                    auditSource,
-                                    "Confidence: " + Math.round(conf * 100) + "%"
-                            ));
-
-                            if (progressListener != null) {
-                                progressListener.accept(new com.hackathon.backend.dto.SyncProgressEvent(
-                                        "progress",
-                                        alreadyStored[0] + evaluated[0],
-                                        alreadyStored[0] + matched[0],
-                                        scanTarget[0],
-                                        dto.subject(),
-                                        dto.from(),
-                                        res.is_match(),
-                                        trueIterationMs,
-                                        conf,
-                                        auditSource,
-                                        null
-                                ));
-                            }
-
                         } catch (Exception e) {
-                            log.warn("Error processing email {} for label {}: {}", dto.id(), label.getName(), e.getMessage());
+                            log.warn("Error queuing email {} for label {}: {}", dto.id(), label.getName(), e.getMessage());
                         }
                     },
                     () -> {
@@ -278,7 +315,17 @@ public class LabelSyncService {
                         }
                     }
             );
+
+            // Flush any remaining candidate emails in the buffer (handles batch sizes < 32 and trailing items)
+            if (!pendingBatch.isEmpty()) {
+                flushBatch.accept(pendingBatch);
+            }
         } catch (Exception e) {
+            if (!pendingBatch.isEmpty()) {
+                try {
+                    flushBatch.accept(pendingBatch);
+                } catch (Exception ignored) {}
+            }
             log.error("Failed to fetch Gmail messages for label {}: {}", label.getName(), e.getMessage());
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Gmail fetch failed: " + e.getMessage(), e);
         }

@@ -5,6 +5,7 @@ import com.hackathon.backend.repository.SmartLabelRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -14,13 +15,30 @@ public class DatabaseSeeder implements CommandLineRunner {
 
     private static final Logger log = LoggerFactory.getLogger(DatabaseSeeder.class);
     private final SmartLabelRepository smartLabelRepository;
+    private final JdbcTemplate jdbcTemplate;
 
-    public DatabaseSeeder(SmartLabelRepository smartLabelRepository) {
+    public DatabaseSeeder(SmartLabelRepository smartLabelRepository, JdbcTemplate jdbcTemplate) {
         this.smartLabelRepository = smartLabelRepository;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     @Override
     public void run(String... args) {
+        // Clean up obsolete linear classifier columns from the H2 table if they still exist
+        try {
+            jdbcTemplate.execute("ALTER TABLE smart_labels DROP COLUMN IF EXISTS is_trained");
+            jdbcTemplate.execute("ALTER TABLE smart_labels DROP COLUMN IF EXISTS sample_count");
+            jdbcTemplate.execute("ALTER TABLE smart_labels DROP COLUMN IF EXISTS model_version");
+            jdbcTemplate.execute("ALTER TABLE smart_labels DROP COLUMN IF EXISTS last_trained_at");
+            try {
+                jdbcTemplate.execute("ALTER TABLE cached_emails ADD COLUMN IF NOT EXISTS is_promotional BOOLEAN DEFAULT FALSE");
+                jdbcTemplate.execute("UPDATE cached_emails SET is_promotional = FALSE");
+            } catch (Exception ignored) {}
+            log.info("Database schema verified: obsolete linear model columns pruned and cache columns verified.");
+        } catch (Exception e) {
+            log.warn("Notice during column cleanup: {}", e.getMessage());
+        }
+
         if (smartLabelRepository.count() == 0) {
             log.info("Database is empty. Seeding the 4 default presets: Jobs, Orders, Appointments, School...");
 
@@ -42,6 +60,3 @@ public class DatabaseSeeder implements CommandLineRunner {
         }
     }
 }
-
-
-

@@ -194,8 +194,9 @@ public class GmailClient {
                         else if (header.getName().equalsIgnoreCase("Date")) date = header.getValue();
                     }
                 }
+                boolean isPromotional = full.getLabelIds() != null && full.getLabelIds().contains("CATEGORY_PROMOTIONS");
                 long internalDate = full.getInternalDate() != null ? full.getInternalDate() : 0L;
-                return new EmailDto(msg.getId(), from, subject, full.getSnippet(), date, internalDate);
+                return new EmailDto(msg.getId(), from, subject, full.getSnippet(), date, internalDate, isPromotional);
             } catch (com.google.api.client.googleapis.json.GoogleJsonResponseException ge) {
                 int code = ge.getStatusCode();
                 if (code == 404) {

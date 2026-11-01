@@ -141,7 +141,7 @@ export function EditLabelModal({ isOpen, onClose, label, onSave }: EditLabelModa
               placeholder='e.g. subject:(doctor OR dentist OR appointment)'
             />
             <p className="text-[10px] text-[#71717a] mt-0.5">
-              Gmail search expression used to pre-filter candidate emails before ML evaluation.
+              Gmail search expression used to pre-filter candidate emails before semantic evaluation.
             </p>
           </div>
 
@@ -150,10 +150,10 @@ export function EditLabelModal({ isOpen, onClose, label, onSave }: EditLabelModa
             <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2.5 animate-in fade-in duration-150">
               <span className="text-base shrink-0 mt-0.5">⚠️</span>
               <div>
-                <span className="font-semibold text-amber-200 block text-xs">Retraining Required</span>
+                <span className="font-semibold text-amber-200 block text-xs">Re-sync Recommended</span>
                 <span className="text-[11px] text-amber-400/80 leading-relaxed block mt-0.5">
-                  Changing the category prompt or search query alters the classification criteria.
-                  The current model will be reset and retrained on new samples.
+                  Changing the category prompt or search query alters the semantic classification criteria.
+                  Sync now to re-evaluate emails with the updated prompt.
                 </span>
               </div>
             </div>

@@ -32,20 +32,28 @@ public class SmartLabelController {
     private static final Logger log = LoggerFactory.getLogger(SmartLabelController.class);
     private final SmartLabelRepository smartLabelRepository;
     private final LabeledEmailRepository labeledEmailRepository;
+    private final com.hackathon.backend.repository.CachedEmailRepository cachedEmailRepository;
     private final LabelSyncService labelSyncService;
     private final GmailClient gmailClient;
     private final com.hackathon.backend.service.MlClient mlClient;
 
     public SmartLabelController(SmartLabelRepository smartLabelRepository,
                                 LabeledEmailRepository labeledEmailRepository,
+                                com.hackathon.backend.repository.CachedEmailRepository cachedEmailRepository,
                                 LabelSyncService labelSyncService,
                                 GmailClient gmailClient,
                                 com.hackathon.backend.service.MlClient mlClient) {
         this.smartLabelRepository = smartLabelRepository;
         this.labeledEmailRepository = labeledEmailRepository;
+        this.cachedEmailRepository = cachedEmailRepository;
         this.labelSyncService = labelSyncService;
         this.gmailClient = gmailClient;
         this.mlClient = mlClient;
+    }
+
+    @GetMapping("/cached-emails")
+    public List<com.hackathon.backend.model.CachedEmail> getCachedEmails() {
+        return cachedEmailRepository.findAll();
     }
 
     @GetMapping
