@@ -78,17 +78,22 @@ public class SmartLabelController {
         if (req.name() == null || req.name().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Label name is required");
         }
-        String slug = slugify(req.name());
+        String trimmedName = req.name().trim();
+        if (smartLabelRepository.existsByNameIgnoreCase(trimmedName)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "A category with the name '" + trimmedName + "' already exists");
+        }
+
+        String slug = slugify(trimmedName);
         if (smartLabelRepository.existsBySlug(slug)) {
             slug = slug + "-" + System.currentTimeMillis() % 10000;
         }
 
         String icon = req.icon() != null && !req.icon().isBlank() ? req.icon() : "tag";
-        String prompt = req.prompt() != null && !req.prompt().isBlank() ? req.prompt() : req.name();
+        String prompt = req.prompt() != null && !req.prompt().isBlank() ? req.prompt() : trimmedName;
         String query = req.gmailQuery() != null && !req.gmailQuery().isBlank() ? req.gmailQuery() : "";
 
         // Note: Gmail label is created lazily on the first sync, not during category creation
-        SmartLabel label = new SmartLabel(slug, req.name(), req.name(), icon, prompt, query);
+        SmartLabel label = new SmartLabel(slug, trimmedName, trimmedName, icon, prompt, query);
         SmartLabel saved = smartLabelRepository.save(label);
         return toDto(saved);
     }
@@ -110,17 +115,20 @@ public class SmartLabelController {
 
         if (req.name() != null && !req.name().isBlank()) {
             String trimmedName = req.name().trim();
-            String currentGmailName = label.getGmailLabelName() != null ? label.getGmailLabelName() : label.getName();
-            if (!trimmedName.equalsIgnoreCase(currentGmailName)) {
+            if (!trimmedName.equalsIgnoreCase(label.getName())) {
+                if (smartLabelRepository.existsByNameIgnoreCaseAndIdNot(trimmedName, id)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "A category with the name '" + trimmedName + "' already exists");
+                }
+                String currentGmailName = label.getGmailLabelName() != null ? label.getGmailLabelName() : label.getName();
                 try {
                     gmailClient.renameLabel(currentGmailName, trimmedName);
                     log.info("Renamed Gmail label from '{}' to '{}'", currentGmailName, trimmedName);
                 } catch (Exception e) {
                     log.warn("Failed to rename label in Gmail from '{}' to '{}': {}", currentGmailName, trimmedName, e.getMessage());
                 }
+                label.setName(trimmedName);
+                label.setGmailLabelName(trimmedName);
             }
-            label.setName(trimmedName);
-            label.setGmailLabelName(trimmedName);
         }
         if (req.icon() != null && !req.icon().isBlank()) {
             label.setIcon(req.icon().trim());

@@ -10,5 +10,7 @@ import java.util.Optional;
 public interface SmartLabelRepository extends JpaRepository<SmartLabel, Long> {
     Optional<SmartLabel> findBySlug(String slug);
     boolean existsBySlug(String slug);
+    boolean existsByNameIgnoreCase(String name);
+    boolean existsByNameIgnoreCaseAndIdNot(String name, Long id);
 }
 

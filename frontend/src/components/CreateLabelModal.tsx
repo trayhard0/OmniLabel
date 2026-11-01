@@ -6,9 +6,10 @@ interface CreateLabelModalProps {
   isOpen: boolean;
   onClose: () => void;
   onCreate: (req: CreateLabelRequest) => Promise<void>;
+  existingNames?: string[];
 }
 
-export function CreateLabelModal({ isOpen, onClose, onCreate }: CreateLabelModalProps) {
+export function CreateLabelModal({ isOpen, onClose, onCreate, existingNames }: CreateLabelModalProps) {
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [gmailQuery, setGmailQuery] = useState("");
@@ -19,16 +20,21 @@ export function CreateLabelModal({ isOpen, onClose, onCreate }: CreateLabelModal
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) {
+    const trimmed = name.trim();
+    if (!trimmed) {
       setError("Please enter a name for the label.");
+      return;
+    }
+    if (existingNames && existingNames.some((n) => n.trim().toLowerCase() === trimmed.toLowerCase())) {
+      setError(`A label named "${trimmed}" already exists. Please choose a unique name.`);
       return;
     }
     setIsSubmitting(true);
     setError(null);
     try {
       await onCreate({
-        name: name.trim(),
-        prompt: prompt.trim() || name.trim(),
+        name: trimmed,
+        prompt: prompt.trim() || trimmed,
         gmailQuery: gmailQuery.trim() || undefined,
       });
       setName("");

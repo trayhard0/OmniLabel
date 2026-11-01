@@ -18,17 +18,25 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncProgress, setSyncProgress] = useState<SyncProgressEvent | null>(null);
+  const [syncingLabelId, setSyncingLabelId] = useState<number | null>(null);
+  const [syncingLabelName, setSyncingLabelName] = useState<string>("");
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isHardResetModalOpen, setIsHardResetModalOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [auditReport, setAuditReport] = useState<EmailAuditItem[] | null>(null);
+  const [auditLabelName, setAuditLabelName] = useState<string>("");
   const [lastQueryStats, setLastQueryStats] = useState<{ queryMatchCount?: number; fallbackCount?: number; queryWarning?: string } | null>(null);
   const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
 
   const stopSyncRef = useRef<(() => void) | null>(null);
   const currentAuditRef = useRef<EmailAuditItem[]>([]);
   const refreshTimeoutRef = useRef<any>(null);
+  const activeLabelIdRef = useRef<number | null>(activeLabelId);
+
+  useEffect(() => {
+    activeLabelIdRef.current = activeLabelId;
+  }, [activeLabelId]);
 
   const addToast = (text: string, type: "success" | "info" | "error" = "success") => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -85,8 +93,12 @@ export default function App() {
   // Live streaming sync
   const handleSync = (candidates: any = 100) => {
     if (!activeLabelId || !activeLabel || isSyncing) return;
+    const currentSyncId = activeLabelId;
+    const currentSyncLabelName = activeLabel.name;
     const maxCandidates = typeof candidates === "number" && !isNaN(candidates) && candidates > 0 ? candidates : 100;
     setIsSyncing(true);
+    setSyncingLabelId(currentSyncId);
+    setSyncingLabelName(currentSyncLabelName);
     currentAuditRef.current = [];
     let serverAuditReceived = false;
 
@@ -102,7 +114,7 @@ export default function App() {
     });
 
     const closeStream = api.syncLabelStream(
-      activeLabelId,
+      currentSyncId,
       (event) => {
         setSyncProgress(event);
 
@@ -132,6 +144,7 @@ export default function App() {
             setLastQueryStats(null);
           }
 
+          setAuditLabelName(currentSyncLabelName);
           if (event.audit && event.audit.length > 0) {
             serverAuditReceived = true;
             setAuditReport(event.audit);
@@ -142,10 +155,10 @@ export default function App() {
           }
         }
 
-        // Update live count on the active label
+        // Update live count strictly on the label being synced (NOT whatever tab the user is viewing!)
         setLabels((prev) =>
           prev.map((l) =>
-            l.id === activeLabelId
+            l.id === currentSyncId
               ? {
                   ...l,
                   emailCount: event.matched,
@@ -154,11 +167,13 @@ export default function App() {
           )
         );
 
-        // Throttle email refresh during live sync to prevent network stuttering
+        // Throttle email refresh during live sync ONLY IF the user is currently viewing the synced label
         if (event.isMatch && event.source !== "already-labeled") {
           if (!refreshTimeoutRef.current) {
             refreshTimeoutRef.current = setTimeout(() => {
-              loadEmails(activeLabelId);
+              if (activeLabelIdRef.current === currentSyncId) {
+                loadEmails(currentSyncId);
+              }
               refreshTimeoutRef.current = null;
             }, 300);
           }
@@ -167,6 +182,7 @@ export default function App() {
       (err) => {
         console.error("Sync stream error:", err);
         setIsSyncing(false);
+        setSyncingLabelId(null);
         setSyncProgress(null);
         addToast("Sync stream disconnected", "error");
       },
@@ -176,11 +192,16 @@ export default function App() {
           refreshTimeoutRef.current = null;
         }
         setIsSyncing(false);
+        setSyncingLabelId(null);
         setTimeout(() => setSyncProgress(null), 3000);
-        loadEmails(activeLabelId);
+        // Only refresh emails if user is still viewing the label that was synced
+        if (activeLabelIdRef.current === currentSyncId) {
+          loadEmails(currentSyncId);
+        }
         loadLabels();
-        addToast("Sync complete. Labeled emails updated.", "success");
+        addToast(`Sync complete for "${currentSyncLabelName}".`, "success");
         if (!serverAuditReceived && currentAuditRef.current.length > 0) {
+          setAuditLabelName(currentSyncLabelName);
           setAuditReport([...currentAuditRef.current]);
           setIsAuditModalOpen(true);
         }
@@ -196,13 +217,15 @@ export default function App() {
       stopSyncRef.current();
       stopSyncRef.current = null;
     }
+    const stoppedLabelId = syncingLabelId;
     setIsSyncing(false);
+    setSyncingLabelId(null);
     setSyncProgress(null);
     addToast("Sync stopped", "info");
-    if (activeLabelId) {
-      loadEmails(activeLabelId);
-      loadLabels();
+    if (stoppedLabelId && activeLabelIdRef.current === stoppedLabelId) {
+      loadEmails(stoppedLabelId);
     }
+    loadLabels();
   };
 
   // Untag an email
@@ -405,6 +428,7 @@ export default function App() {
         isOpen={isCreateModalOpen}
         onClose={() => setIsCreateModalOpen(false)}
         onCreate={handleCreateLabel}
+        existingNames={labels.map((l) => l.name)}
       />
 
       <HardResetModal
@@ -418,7 +442,7 @@ export default function App() {
         <SyncAuditModal
           isOpen={true}
           onClose={() => setIsAuditModalOpen(false)}
-          labelName={activeLabel?.name || "Emails"}
+          labelName={auditLabelName || activeLabel?.name || "Emails"}
           auditItems={auditReport || []}
           queryWarning={lastQueryStats?.queryWarning}
           queryMatchCount={lastQueryStats?.queryMatchCount}
@@ -436,6 +460,7 @@ export default function App() {
           onClose={() => setIsEditModalOpen(false)}
           label={activeLabel}
           onSave={handleUpdateLabel}
+          existingNames={labels.filter((l) => l.id !== activeLabel.id).map((l) => l.name)}
         />
       )}
 
@@ -445,7 +470,7 @@ export default function App() {
         <SyncProgressDrawer
           progress={syncProgress}
           onStop={handleStopSync}
-          labelName={activeLabel?.name || "Gmail"}
+          labelName={syncingLabelName || activeLabel?.name || "Gmail"}
         />
       </div>
     </div>

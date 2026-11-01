@@ -7,9 +7,10 @@ interface EditLabelModalProps {
   onClose: () => void;
   label: SmartLabel;
   onSave: (req: UpdateLabelRequest, syncMax?: number) => Promise<void>;
+  existingNames?: string[];
 }
 
-export function EditLabelModal({ isOpen, onClose, label, onSave }: EditLabelModalProps) {
+export function EditLabelModal({ isOpen, onClose, label, onSave, existingNames }: EditLabelModalProps) {
   const [name, setName] = useState(label.name);
   const [prompt, setPrompt] = useState(label.prompt);
   const [gmailQuery, setGmailQuery] = useState(label.gmailQuery || "");
@@ -33,8 +34,17 @@ export function EditLabelModal({ isOpen, onClose, label, onSave }: EditLabelModa
   const needsRetrain = promptChanged || queryChanged;
 
   const handleAction = async (syncMax?: number) => {
-    if (!name.trim()) {
+    const trimmed = name.trim();
+    if (!trimmed) {
       setError("Label name cannot be empty.");
+      return;
+    }
+    if (
+      existingNames &&
+      trimmed.toLowerCase() !== label.name.trim().toLowerCase() &&
+      existingNames.some((n) => n.trim().toLowerCase() === trimmed.toLowerCase())
+    ) {
+      setError(`A label named "${trimmed}" already exists. Please choose a unique name.`);
       return;
     }
     setIsSubmitting(true);
@@ -42,8 +52,8 @@ export function EditLabelModal({ isOpen, onClose, label, onSave }: EditLabelModa
     try {
       await onSave(
         {
-          name: name.trim(),
-          prompt: prompt.trim() || name.trim(),
+          name: trimmed,
+          prompt: prompt.trim() || trimmed,
           gmailQuery: gmailQuery.trim(),
           resetModel: needsRetrain,
         },

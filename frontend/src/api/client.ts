@@ -76,7 +76,15 @@ export async function createLabel(data: CreateLabelRequest): Promise<SmartLabel>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  if (!r.ok) throw new Error(`Failed to create label: ${r.status}`);
+  if (!r.ok) {
+    let msg = `Failed to create label: ${r.status}`;
+    try {
+      const err = await r.json();
+      if (err.message) msg = err.message;
+      else if (err.error) msg = err.error;
+    } catch {}
+    throw new Error(msg);
+  }
   return r.json();
 }
 
@@ -86,7 +94,15 @@ export async function updateLabel(labelId: number, data: UpdateLabelRequest): Pr
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  if (!r.ok) throw new Error(`Failed to update label: ${r.status}`);
+  if (!r.ok) {
+    let msg = `Failed to update label: ${r.status}`;
+    try {
+      const err = await r.json();
+      if (err.message) msg = err.message;
+      else if (err.error) msg = err.error;
+    } catch {}
+    throw new Error(msg);
+  }
   return r.json();
 }
 
