@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import type { SmartLabel } from "../types";
-import { PlusIcon, RefreshIcon, ResetIcon, CloseIcon, LockIcon } from "./Icons";
+import { PlusIcon, RefreshIcon, ResetIcon, CloseIcon } from "./Icons";
 
 interface HeaderProps {
   labels: SmartLabel[];
@@ -11,8 +11,6 @@ interface HeaderProps {
   onDeleteLabel: (label: SmartLabel) => void;
   onSync: (maxCandidates?: number) => void;
   isSyncing: boolean;
-  useLinearClassifier: boolean;
-  onToggleLinearClassifier: (enabled: boolean) => void;
 }
 
 export function Header({
@@ -24,14 +22,10 @@ export function Header({
   onDeleteLabel,
   onSync,
   isSyncing,
-  useLinearClassifier,
-  onToggleLinearClassifier,
 }: HeaderProps) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
 
   const activeLabel = labels.find((l) => l.id === activeLabelId);
-  const sampleCount = activeLabel?.emailCount ?? activeLabel?.sampleCount ?? 0;
-  const isLinearUnlocked = Boolean(activeLabel && activeLabel.isTrained && sampleCount >= 25);
 
   return (
     <header className="sticky top-0 z-40 bg-[#121214]/90 backdrop-blur-md border-b border-[#27272a] w-full">
@@ -113,58 +107,8 @@ export function Header({
           </nav>
         </div>
 
-        {/* Global Actions: Model Selector + Split Sync Button */}
+        {/* Global Actions: Split Sync Button */}
         <div className="flex items-center gap-3 shrink-0">
-          {/* Classifier Mode Switcher */}
-          <div className="flex items-center bg-[#18181b] p-0.5 rounded-lg border border-[#27272a]">
-            <button
-              type="button"
-              onClick={() => onToggleLinearClassifier(false)}
-              disabled={isSyncing}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all flex items-center gap-1.5 whitespace-nowrap ${
-                !useLinearClassifier
-                  ? "bg-[#27272a] text-indigo-400 font-semibold shadow-xs"
-                  : "text-[#71717a] hover:text-[#e4e4e7]"
-              }`}
-              title="Zero-Shot Sentence Transformer semantic matching"
-            >
-              <span>⚡</span>
-              <span>Zero-Shot</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (!isLinearUnlocked) return;
-                onToggleLinearClassifier(true);
-              }}
-              disabled={isSyncing || !isLinearUnlocked}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all flex items-center gap-1.5 whitespace-nowrap ${
-                !isLinearUnlocked
-                  ? "text-[#52525b] opacity-50 cursor-not-allowed bg-transparent"
-                  : useLinearClassifier
-                  ? "bg-purple-500/20 text-purple-300 border border-purple-500/30 font-semibold shadow-xs"
-                  : "text-[#71717a] hover:text-[#e4e4e7]"
-              }`}
-              title={
-                !isLinearUnlocked
-                  ? `Locked: Collect 25 valid emails first to train the local model (${sampleCount}/25 collected)`
-                  : "Local Linear Classifier: High-accuracy balanced logistic regression trained on local embeddings (<1ms)"
-              }
-            >
-              {isLinearUnlocked ? (
-                <span>🎯</span>
-              ) : (
-                <LockIcon className="w-3.5 h-3.5 text-zinc-500" />
-              )}
-              <span>Linear Model</span>
-              {!isLinearUnlocked && (
-                <span className="text-[10px] font-mono text-[#71717a] bg-[#27272a] px-1 py-0.2 rounded">
-                  {sampleCount}/25
-                </span>
-              )}
-            </button>
-          </div>
-
           {/* Split Sync Button with Deep Sync */}
           <div className="relative inline-flex items-center">
             <div className="inline-flex rounded-md shadow-xs">

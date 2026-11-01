@@ -12,7 +12,6 @@ interface SyncProgressDrawerProps {
 export function SyncProgressDrawer({ progress, onStop, labelName }: SyncProgressDrawerProps) {
   if (!progress) return null;
 
-  const isTrained = progress.isTrained;
   const targetCandidates = typeof progress.targetMatches === "number" && !isNaN(progress.targetMatches)
     ? Math.max(progress.targetMatches, 1)
     : 100;
@@ -119,9 +118,7 @@ export function SyncProgressDrawer({ progress, onStop, labelName }: SyncProgress
       <div className="mt-2 text-[10px] text-[#71717a] flex items-center gap-1.5">
         <span
           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-            progress.source === "linear-classifier"
-              ? "bg-purple-400"
-              : progress.source === "cached" || progress.source === "already-labeled"
+            progress.source === "cached" || progress.source === "already-labeled"
               ? "bg-blue-400"
               : progress.source === "network"
               ? "bg-amber-400 animate-pulse"
@@ -129,9 +126,7 @@ export function SyncProgressDrawer({ progress, onStop, labelName }: SyncProgress
           }`}
         />
         <span className="truncate">
-          {progress.source === "linear-classifier"
-            ? "Inference: Local Linear Classifier active"
-            : progress.source === "cached" || progress.source === "already-labeled"
+          {progress.source === "cached" || progress.source === "already-labeled"
             ? "Inference: Database Cache (Instant)"
             : progress.source === "network"
             ? "Network: Fetching candidate batch from Gmail..."

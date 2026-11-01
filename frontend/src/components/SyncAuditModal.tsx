@@ -24,7 +24,7 @@ export function SyncAuditModal({
   fallbackCount,
   onEditQuery,
 }: SyncAuditModalProps) {
-  const [filter, setFilter] = useState<"all" | "matches" | "linear" | "transformer" | "cached">("all");
+  const [filter, setFilter] = useState<"all" | "matches" | "transformer" | "cached">("all");
   const [search, setSearch] = useState("");
 
   const safeSource = (s?: string) => (s || "sentence-transformer").toLowerCase();
@@ -35,9 +35,8 @@ export function SyncAuditModal({
       const s = safeSource(item.source);
       // Source filter
       if (filter === "matches" && !item.isMatch) return false;
-      if (filter === "linear" && !s.includes("linear")) return false;
       if (filter === "cached" && s !== "cached" && s !== "already-labeled") return false;
-      if (filter === "transformer" && (s.includes("linear") || s === "cached" || s === "already-labeled"))
+      if (filter === "transformer" && (s === "cached" || s === "already-labeled"))
         return false;
 
       // Text search
@@ -56,14 +55,13 @@ export function SyncAuditModal({
   // Aggregate stats
   const total = auditItems.length;
   const matches = auditItems.filter((i) => Boolean(i.isMatch)).length;
-  const linearCount = auditItems.filter((i) => safeSource(i.source).includes("linear")).length;
   const cachedCount = auditItems.filter((i) => {
     const s = safeSource(i.source);
     return s === "cached" || s === "already-labeled";
   }).length;
   const transformerCount = auditItems.filter((i) => {
     const s = safeSource(i.source);
-    return !s.includes("linear") && s !== "cached" && s !== "already-labeled";
+    return s !== "cached" && s !== "already-labeled";
   }).length;
 
   const totalTime = auditItems.reduce((acc, curr) => acc + (Number(curr.latencyMs) || 0), 0);
@@ -87,13 +85,6 @@ export function SyncAuditModal({
 
   const getSourceBadge = (source?: string) => {
     const s = safeSource(source);
-    if (s.includes("linear")) {
-      return (
-        <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-purple-500/10 text-purple-400 border border-purple-500/20">
-          🎯 Linear Model
-        </span>
-      );
-    }
     if (s === "cached" || s === "already-labeled") {
       return (
         <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-blue-500/10 text-blue-400 border border-blue-500/20">
@@ -168,12 +159,6 @@ export function SyncAuditModal({
           <div className="bg-[#18181b] p-3 rounded-lg border border-[#27272a]">
             <span className="text-[#71717a] block text-[11px] mb-1">Source Mix</span>
             <div className="flex items-center gap-1.5 text-[11px] font-mono mt-0.5">
-              {linearCount > 0 && (
-                <>
-                  <span className="text-purple-400">{linearCount} 🎯</span>
-                  <span className="text-[#52525b]">/</span>
-                </>
-              )}
               <span className="text-indigo-400">{transformerCount} ⚡</span>
               <span className="text-[#52525b]">/</span>
               <span className="text-blue-400">{cachedCount} 💾</span>
@@ -227,18 +212,6 @@ export function SyncAuditModal({
             >
               Matches ({matches})
             </button>
-            {linearCount > 0 && (
-              <button
-                onClick={() => setFilter("linear")}
-                className={`px-2.5 py-1 rounded-md transition-colors ${
-                  filter === "linear"
-                    ? "bg-purple-600 text-white font-medium"
-                    : "text-purple-400 hover:text-white hover:bg-[#27272a]"
-                }`}
-              >
-                🎯 Linear ({linearCount})
-              </button>
-            )}
             <button
               onClick={() => setFilter("transformer")}
               className={`px-2.5 py-1 rounded-md transition-colors ${

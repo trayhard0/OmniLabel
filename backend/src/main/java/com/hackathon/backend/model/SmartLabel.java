@@ -38,14 +38,6 @@ public class SmartLabel {
     @Column(columnDefinition = "TEXT")
     private String gmailQuery;
 
-    private boolean isTrained = false;
-
-    private int sampleCount = 0;
-
-    private int modelVersion = 0;
-
-    private Instant lastTrainedAt;
-
     private Instant createdAt = Instant.now();
 
     @JsonIgnore

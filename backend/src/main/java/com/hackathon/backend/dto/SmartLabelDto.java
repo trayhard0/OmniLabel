@@ -10,11 +10,6 @@ public record SmartLabelDto(
         String icon,
         String prompt,
         String gmailQuery,
-        boolean isTrained,
-        int sampleCount,
-        int modelVersion,
         long emailCount,
-        Instant lastTrainedAt,
         Instant createdAt
 ) {}
-

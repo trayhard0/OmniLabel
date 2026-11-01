@@ -65,23 +65,13 @@ public class LabelSyncService {
     }
 
     public SyncResultDto syncLabel(Long labelId, int max) {
-        return syncLabelWithProgress(labelId, max, 25, false, null);
+        return syncLabelWithProgress(labelId, max, 25, null);
     }
 
     public SyncResultDto syncLabelWithProgress(Long labelId, int maxCandidates, int targetMatches,
-                                               java.util.function.Consumer<com.hackathon.backend.dto.SyncProgressEvent> progressListener) {
-        return syncLabelWithProgress(labelId, maxCandidates, targetMatches, false, progressListener);
-    }
-
-    public SyncResultDto syncLabelWithProgress(Long labelId, int maxCandidates, int targetMatches,
-                                               boolean useLinearClassifier,
                                                java.util.function.Consumer<com.hackathon.backend.dto.SyncProgressEvent> progressListener) {
         SmartLabel label = smartLabelRepository.findById(labelId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
-
-        boolean isTrained = label.isTrained();
-        int modelVersion = label.getModelVersion();
-        int totalSamples = label.getSampleCount();
 
         // Existing stored count for this label
         long existingCount = labeledEmailRepository.countBySmartLabelId(label.getId());
@@ -106,10 +96,8 @@ public class LabelSyncService {
                     null,
                     false,
                     0,
-                    null,
-                    isTrained,
-                    modelVersion,
-                    currentTotalMatched,
+                    0.0,
+                    "sentence-transformer",
                     "Searching Gmail candidates..."
             ));
         }
@@ -119,10 +107,6 @@ public class LabelSyncService {
         int[] matched = new int[]{0};
         int[] alreadyStored = new int[]{0};
         int[] currentTotalMatchedArr = new int[]{currentTotalMatched};
-        boolean[] isTrainedArr = new boolean[]{isTrained};
-        boolean[] previouslyTrainedArr = new boolean[]{isTrained};
-        int[] modelVersionArr = new int[]{modelVersion};
-        int[] totalSamplesArr = new int[]{totalSamples};
         int[] queryCountArr = new int[]{0};
         int[] fallbackCountArr = new int[]{0};
         String[] queryWarningArr = new String[]{null};
@@ -192,9 +176,6 @@ public class LabelSyncService {
                                             cacheCheckMs,
                                             1.0,
                                             "cached",
-                                            isTrainedArr[0],
-                                            modelVersionArr[0],
-                                            currentTotalMatchedArr[0],
                                             null
                                     ));
                                 }
@@ -207,13 +188,9 @@ public class LabelSyncService {
                                     label.getPrompt(),
                                     dto.from(),
                                     dto.subject(),
-                                    dto.snippet(),
-                                    useLinearClassifier
+                                    dto.snippet()
                             );
 
-                            isTrainedArr[0] = res.is_trained();
-                            totalSamplesArr[0] = res.positive_samples();
-                            modelVersionArr[0] = res.model_version();
                             double conf = res.confidence() > 0 ? res.confidence() : (res.is_match() ? 0.95 : 0.10);
 
                             String auditSource = (res.source() != null && !res.source().isBlank())
@@ -262,28 +239,6 @@ public class LabelSyncService {
                                     "Confidence: " + Math.round(conf * 100) + "%"
                             ));
 
-                            if (!previouslyTrainedArr[0] && isTrainedArr[0]) {
-                                previouslyTrainedArr[0] = true;
-                                if (progressListener != null) {
-                                    progressListener.accept(new com.hackathon.backend.dto.SyncProgressEvent(
-                                            "trained",
-                                            alreadyStored[0] + evaluated[0],
-                                            alreadyStored[0] + matched[0],
-                                            scanTarget[0],
-                                            dto.subject(),
-                                            dto.from(),
-                                            res.is_match(),
-                                            trueIterationMs,
-                                            conf,
-                                            auditSource,
-                                            true,
-                                            modelVersionArr[0],
-                                            currentTotalMatchedArr[0],
-                                            "Target of " + targetMatches + " matching emails reached! 50/50 balanced model trained."
-                                    ));
-                                }
-                            }
-
                             if (progressListener != null) {
                                 progressListener.accept(new com.hackathon.backend.dto.SyncProgressEvent(
                                         "progress",
@@ -296,9 +251,6 @@ public class LabelSyncService {
                                         trueIterationMs,
                                         conf,
                                         auditSource,
-                                        isTrainedArr[0],
-                                        modelVersionArr[0],
-                                        currentTotalMatchedArr[0],
                                         null
                                 ));
                             }
@@ -321,9 +273,6 @@ public class LabelSyncService {
                                     0,
                                     0.0,
                                     "network",
-                                    isTrainedArr[0],
-                                    modelVersionArr[0],
-                                    currentTotalMatchedArr[0],
                                     null
                             ));
                         }
@@ -336,17 +285,6 @@ public class LabelSyncService {
 
         // Flush database changes
         labeledEmailRepository.flush();
-
-        // Update label state with true positive match count
-        int finalMatchedCount = (int) labeledEmailRepository.countBySmartLabelId(label.getId());
-        label.setSampleCount(finalMatchedCount);
-        boolean trainedAndReady = isTrainedArr[0] && finalMatchedCount >= 25;
-        label.setTrained(trainedAndReady);
-        label.setModelVersion(modelVersionArr[0]);
-        if (trainedAndReady && label.getLastTrainedAt() == null) {
-            label.setLastTrainedAt(Instant.now());
-        }
-        smartLabelRepository.saveAndFlush(label);
 
         // 1. Emit "complete" event IMMEDIATELY so the audit report appears with 0ms delay!
         if (progressListener != null) {
@@ -361,9 +299,6 @@ public class LabelSyncService {
                     0,
                     0.5,
                     null,
-                    isTrainedArr[0],
-                    modelVersionArr[0],
-                    currentTotalMatchedArr[0],
                     "Sync complete. " + matched[0] + " new emails labeled.",
                     auditList,
                     queryCountArr[0],
@@ -387,26 +322,11 @@ public class LabelSyncService {
             });
         }
 
-        // 3. Trigger asynchronous ML retraining so all newly evaluated samples are immediately incorporated into the model
-        if (evaluated[0] > 0) {
-            final String slug = label.getSlug();
-            GMAIL_TAGGING_POOL.submit(() -> {
-                try {
-                    mlClient.triggerTraining(slug);
-                } catch (Exception e) {
-                    log.warn("Post-sync retraining trigger failed for {}: {}", slug, e.getMessage());
-                }
-            });
-        }
-
         return new SyncResultDto(
                 scanTarget[0],
                 evaluated[0],
                 matched[0],
-                alreadyStored[0],
-                isTrainedArr[0],
-                currentTotalMatchedArr[0],
-                modelVersionArr[0]
+                alreadyStored[0]
         );
     }
 
@@ -421,28 +341,10 @@ public class LabelSyncService {
         // 1. Remove label from Gmail
         gmailClient.removeLabel(messageId, label.getGmailLabelName());
 
-        // 2. Send negative feedback to ML service with 3.0x weight
-        mlClient.sendFeedback(
-                label.getSlug(),
-                email.getSender(),
-                email.getSubject(),
-                email.getSnippet(),
-                false, // NOT a match
-                true   // User correction
-        );
-
-        // 3. Remove from database
+        // 2. Remove from database
         labeledEmailRepository.delete(email);
 
-        // 4. Update sampleCount and check if it dropped below 25
-        int newCount = (int) labeledEmailRepository.countBySmartLabelId(labelId);
-        label.setSampleCount(newCount);
-        if (newCount < 25) {
-            label.setTrained(false);
-        }
-        smartLabelRepository.saveAndFlush(label);
-
-        log.info("Untagged email {} from label {} and logged negative training feedback", messageId, label.getName());
+        log.info("Untagged email {} from label {}", messageId, label.getName());
     }
 
     @Transactional
@@ -460,16 +362,6 @@ public class LabelSyncService {
 
         // 2. Delete all records from database
         labeledEmailRepository.deleteAll(emails);
-
-        // 3. Reset sample count & training status for clean testing
-        label.setSampleCount(0);
-        label.setTrained(false);
-        label.setModelVersion(1);
-        label.setLastTrainedAt(null);
-        smartLabelRepository.saveAndFlush(label);
-
-        // 4. Reset ML dataset & cached model
-        mlClient.resetLabelData(label.getSlug());
 
         log.info("Cleared {} emails for label '{}' and stripped Gmail label '{}'", ids.size(), label.getName(), label.getGmailLabelName());
         return ids.size();
@@ -516,16 +408,9 @@ public class LabelSyncService {
 
     @Transactional
     public List<SmartLabel> hardResetTracking(boolean clearEmails) {
-        log.info("Executing comprehensive hard reset (clearEmails={}, wiping cache, DB, all ML models, and deleting all tracked labels from Gmail)...", clearEmails);
+        log.info("Executing comprehensive hard reset (clearEmails={}, wiping cache, DB, and deleting all tracked labels from Gmail)...", clearEmails);
 
-        // 1. Wipe all models and training datasets across ML service
-        try {
-            mlClient.resetAllData();
-        } catch (Exception e) {
-            log.warn("Failed to reset all ML models: {}", e.getMessage());
-        }
-
-        // 2. Wipe the global email cache database table
+        // 1. Wipe the global email cache database table
         try {
             long cachedCount = cachedEmailRepository.count();
             cachedEmailRepository.deleteAll();
@@ -594,10 +479,6 @@ public class LabelSyncService {
                 existing.setIcon(preset.icon());
                 existing.setPrompt(preset.prompt());
                 existing.setGmailQuery(preset.gmailQuery());
-                existing.setTrained(false);
-                existing.setSampleCount(0);
-                existing.setModelVersion(1);
-                existing.setLastTrainedAt(null);
             } else {
                 existing = new SmartLabel(
                         preset.slug(),

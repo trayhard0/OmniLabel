@@ -3,7 +3,6 @@ import type { SmartLabel, LabeledEmail, SyncProgressEvent, EmailAuditItem, Updat
 import * as api from "./api/client";
 import { Header } from "./components/Header";
 import { EmailList } from "./components/EmailList";
-import { ModelStatusPill } from "./components/ModelStatusPill";
 import { CreateLabelModal } from "./components/CreateLabelModal";
 import { EditLabelModal } from "./components/EditLabelModal";
 import { ToastContainer, type ToastMessage } from "./components/Toast";
@@ -26,7 +25,6 @@ export default function App() {
   const [auditReport, setAuditReport] = useState<EmailAuditItem[] | null>(null);
   const [lastQueryStats, setLastQueryStats] = useState<{ queryMatchCount?: number; fallbackCount?: number; queryWarning?: string } | null>(null);
   const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
-  const [useLinearClassifier, setUseLinearClassifier] = useState(false);
 
   const stopSyncRef = useRef<(() => void) | null>(null);
   const currentAuditRef = useRef<EmailAuditItem[]>([]);
@@ -84,15 +82,6 @@ export default function App() {
   // Active label object
   const activeLabel = labels.find((l) => l.id === activeLabelId);
 
-  // Automatically enforce lock on linear classifier if current label hasn't reached 25 samples
-  useEffect(() => {
-    const count = activeLabel?.emailCount ?? activeLabel?.sampleCount ?? 0;
-    const isUnlocked = Boolean(activeLabel && activeLabel.isTrained && count >= 25);
-    if (!isUnlocked && useLinearClassifier) {
-      setUseLinearClassifier(false);
-    }
-  }, [activeLabel?.id, activeLabel?.isTrained, activeLabel?.emailCount, activeLabel?.sampleCount, useLinearClassifier]);
-
   // Live streaming sync
   const handleSync = (candidates: any = 100) => {
     if (!activeLabelId || !activeLabel || isSyncing) return;
@@ -110,9 +99,6 @@ export default function App() {
       currentSubject: `Connecting to Gmail (scanning up to ${maxCandidates} candidate emails)...`,
       isMatch: false,
       latencyMs: 0,
-      isTrained: activeLabel.isTrained,
-      modelVersion: activeLabel.modelVersion,
-      totalSamples: activeLabel.sampleCount,
     });
 
     const closeStream = api.syncLabelStream(
@@ -156,16 +142,13 @@ export default function App() {
           }
         }
 
-        // Update live sample count on the active label
+        // Update live count on the active label
         setLabels((prev) =>
           prev.map((l) =>
             l.id === activeLabelId
               ? {
                   ...l,
-                  sampleCount: event.totalSamples ?? event.matched,
-                  isTrained: event.isTrained,
-                  modelVersion: event.modelVersion,
-                  emailCount: event.totalSamples ?? event.matched,
+                  emailCount: event.matched,
                 }
               : l
           )
@@ -179,10 +162,6 @@ export default function App() {
               refreshTimeoutRef.current = null;
             }, 300);
           }
-        }
-
-        if (event.type === "trained") {
-          addToast("🎉 25 valid emails collected! Local Linear Model is now unlocked & trained!", "success");
         }
       },
       (err) => {
@@ -206,9 +185,7 @@ export default function App() {
           setIsAuditModalOpen(true);
         }
       },
-      maxCandidates, // scan up to 100 or 500 candidate emails
-      25,            // cold start training goal
-      useLinearClassifier
+      maxCandidates
     );
 
     stopSyncRef.current = closeStream;
@@ -356,8 +333,6 @@ export default function App() {
         onDeleteLabel={handleDeleteLabel}
         onSync={handleSync}
         isSyncing={isSyncing}
-        useLinearClassifier={useLinearClassifier}
-        onToggleLinearClassifier={setUseLinearClassifier}
       />
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
@@ -392,7 +367,7 @@ export default function App() {
                 )}
               </div>
 
-              {/* Model Status Pill & Action Buttons */}
+              {/* Action Buttons */}
               <div className="shrink-0 flex items-center gap-2.5">
                 <button
                   onClick={() => handleDeleteLabel(activeLabel)}
@@ -403,12 +378,6 @@ export default function App() {
                   <TrashIcon className="w-3.5 h-3.5" />
                   <span>Stop Tracking</span>
                 </button>
-
-                <ModelStatusPill
-                  isTrained={activeLabel.isTrained}
-                  sampleCount={activeLabel.sampleCount}
-                  modelVersion={activeLabel.modelVersion}
-                />
               </div>
             </div>
 

@@ -6,11 +6,7 @@ export type SmartLabel = {
   icon: string;
   prompt: string;
   gmailQuery: string;
-  isTrained: boolean;
-  sampleCount: number;
-  modelVersion: number;
   emailCount: number;
-  lastTrainedAt: string | null;
   createdAt: string;
 };
 
@@ -32,9 +28,6 @@ export type SyncResult = {
   evaluated: number;
   matched: number;
   alreadyStored: number;
-  isTrained: boolean;
-  totalSamples: number;
-  modelVersion: number;
 };
 
 export type EmailAuditItem = {
@@ -49,7 +42,7 @@ export type EmailAuditItem = {
 };
 
 export type SyncProgressEvent = {
-  type: "init" | "progress" | "trained" | "complete" | "error";
+  type: "init" | "progress" | "complete" | "error";
   evaluated: number;
   matched: number;
   targetMatches: number;
@@ -59,9 +52,6 @@ export type SyncProgressEvent = {
   latencyMs: number;
   confidence?: number;
   source?: string;
-  isTrained: boolean;
-  modelVersion: number;
-  totalSamples: number;
   message?: string;
   audit?: EmailAuditItem[];
   queryMatchCount?: number;
@@ -81,6 +71,6 @@ export type UpdateLabelRequest = {
   prompt: string;
   icon?: string;
   gmailQuery?: string;
-  resetModel?: boolean;
-  clearExistingEmails?: boolean;
+  isResetModel?: boolean;
+  isClearExistingEmails?: boolean;
 };

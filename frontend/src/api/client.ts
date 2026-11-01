@@ -26,10 +26,9 @@ export function syncLabelStream(
   onError: (err: any) => void,
   onDone: () => void,
   maxCandidates = 100,
-  targetMatches = 25,
-  useLinearClassifier = false
+  targetMatches = 25
 ): () => void {
-  const url = `${BASE_URL}/${labelId}/sync-stream?maxCandidates=${maxCandidates}&targetMatches=${targetMatches}&useLinearClassifier=${useLinearClassifier}`;
+  const url = `${BASE_URL}/${labelId}/sync-stream?maxCandidates=${maxCandidates}&targetMatches=${targetMatches}`;
   const es = new EventSource(url);
   let isDone = false;
 

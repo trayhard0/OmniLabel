@@ -124,23 +124,11 @@ public class SmartLabelController {
             label.setGmailQuery(newQuery);
         }
 
-        if (needsRetraining) {
-            log.info("Label '{}' prompt or query changed. Resetting trained model and previous samples for retraining...", label.getName());
-            if (req.isClearExistingEmails()) {
-                try {
-                    labelSyncService.clearEmails(id);
-                } catch (Exception e) {
-                    log.warn("Failed to clear previous emails during label update for {}: {}", id, e.getMessage());
-                }
-            } else {
-                label.setTrained(false);
-                label.setSampleCount(0);
-                label.setModelVersion(label.getModelVersion() + 1);
-                try {
-                    mlClient.resetLabelData(label.getSlug());
-                } catch (Exception e) {
-                    log.warn("Failed to reset ML data for label {}: {}", label.getSlug(), e.getMessage());
-                }
+        if (req.isClearExistingEmails()) {
+            try {
+                labelSyncService.clearEmails(id);
+            } catch (Exception e) {
+                log.warn("Failed to clear previous emails during label update for {}: {}", id, e.getMessage());
             }
         }
 
@@ -220,12 +208,11 @@ public class SmartLabelController {
     @GetMapping(value = "/{id}/sync-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter syncStream(@PathVariable Long id,
                                  @RequestParam(defaultValue = "100") int maxCandidates,
-                                 @RequestParam(defaultValue = "25") int targetMatches,
-                                 @RequestParam(defaultValue = "false") boolean useLinearClassifier) {
+                                 @RequestParam(defaultValue = "25") int targetMatches) {
         SseEmitter emitter = new SseEmitter(300_000L); // 5-minute timeout for extended deep syncs
         new Thread(() -> {
             try {
-                labelSyncService.syncLabelWithProgress(id, maxCandidates, targetMatches, useLinearClassifier, event -> {
+                labelSyncService.syncLabelWithProgress(id, maxCandidates, targetMatches, event -> {
                     try {
                         emitter.send(SseEmitter.event().data(event));
                     } catch (Exception e) {
@@ -267,7 +254,6 @@ public class SmartLabelController {
 
     private SmartLabelDto toDto(SmartLabel l) {
         long count = labeledEmailRepository.countBySmartLabelId(l.getId());
-        boolean isTrainedAndReady = l.isTrained() && count >= 25;
         return new SmartLabelDto(
                 l.getId(),
                 l.getSlug(),
@@ -276,11 +262,7 @@ public class SmartLabelController {
                 l.getIcon(),
                 l.getPrompt(),
                 l.getGmailQuery(),
-                isTrainedAndReady,
-                (int) count,
-                l.getModelVersion(),
                 count,
-                l.getLastTrainedAt(),
                 l.getCreatedAt()
         );
     }
