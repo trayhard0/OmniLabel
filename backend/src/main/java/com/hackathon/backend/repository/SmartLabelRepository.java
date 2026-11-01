@@ -1,0 +1,14 @@
+package com.hackathon.backend.repository;
+
+import com.hackathon.backend.model.SmartLabel;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+
+import java.util.Optional;
+
+@Repository
+public interface SmartLabelRepository extends JpaRepository<SmartLabel, Long> {
+    Optional<SmartLabel> findBySlug(String slug);
+    boolean existsBySlug(String slug);
+}
+

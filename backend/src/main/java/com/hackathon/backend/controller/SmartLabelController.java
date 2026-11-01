@@ -1,0 +1,296 @@
+package com.hackathon.backend.controller;
+
+import com.hackathon.backend.dto.CreateLabelRequest;
+import com.hackathon.backend.dto.LabeledEmailDto;
+import com.hackathon.backend.dto.SmartLabelDto;
+import com.hackathon.backend.dto.SyncResultDto;
+import com.hackathon.backend.model.LabeledEmail;
+import com.hackathon.backend.model.SmartLabel;
+import com.hackathon.backend.repository.LabeledEmailRepository;
+import com.hackathon.backend.repository.SmartLabelRepository;
+import com.hackathon.backend.service.GmailClient;
+import com.hackathon.backend.service.LabelSyncService;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.text.Normalizer;
+import java.util.List;
+import java.util.Locale;
+import java.util.stream.Collectors;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+@RestController
+@RequestMapping("/api/labels")
+public class SmartLabelController {
+
+    private static final Logger log = LoggerFactory.getLogger(SmartLabelController.class);
+    private final SmartLabelRepository smartLabelRepository;
+    private final LabeledEmailRepository labeledEmailRepository;
+    private final LabelSyncService labelSyncService;
+    private final GmailClient gmailClient;
+    private final com.hackathon.backend.service.MlClient mlClient;
+
+    public SmartLabelController(SmartLabelRepository smartLabelRepository,
+                                LabeledEmailRepository labeledEmailRepository,
+                                LabelSyncService labelSyncService,
+                                GmailClient gmailClient,
+                                com.hackathon.backend.service.MlClient mlClient) {
+        this.smartLabelRepository = smartLabelRepository;
+        this.labeledEmailRepository = labeledEmailRepository;
+        this.labelSyncService = labelSyncService;
+        this.gmailClient = gmailClient;
+        this.mlClient = mlClient;
+    }
+
+    @GetMapping
+    @Transactional(readOnly = true)
+    public List<SmartLabelDto> listLabels() {
+        return smartLabelRepository.findAll().stream()
+                .map(this::toDto)
+                .collect(Collectors.toList());
+    }
+
+    @GetMapping("/{id}")
+    @Transactional(readOnly = true)
+    public SmartLabelDto getLabel(@PathVariable Long id) {
+        return smartLabelRepository.findById(id)
+                .map(this::toDto)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + id));
+    }
+
+    @PostMapping
+    @Transactional
+    public SmartLabelDto createLabel(@RequestBody CreateLabelRequest req) {
+        if (req.name() == null || req.name().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Label name is required");
+        }
+        String slug = slugify(req.name());
+        if (smartLabelRepository.existsBySlug(slug)) {
+            slug = slug + "-" + System.currentTimeMillis() % 10000;
+        }
+
+        String icon = req.icon() != null && !req.icon().isBlank() ? req.icon() : "tag";
+        String prompt = req.prompt() != null && !req.prompt().isBlank() ? req.prompt() : req.name();
+        String query = req.gmailQuery() != null && !req.gmailQuery().isBlank() ? req.gmailQuery() : "";
+
+        // Note: Gmail label is created lazily on the first sync, not during category creation
+        SmartLabel label = new SmartLabel(slug, req.name(), req.name(), icon, prompt, query);
+        SmartLabel saved = smartLabelRepository.save(label);
+        return toDto(saved);
+    }
+
+    @PutMapping("/{id}")
+    @Transactional
+    public SmartLabelDto updateLabel(@PathVariable Long id, @RequestBody com.hackathon.backend.dto.UpdateLabelRequest req) {
+        SmartLabel label = smartLabelRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + id));
+
+        String oldPrompt = label.getPrompt() != null ? label.getPrompt().trim() : "";
+        String newPrompt = req.prompt() != null ? req.prompt().trim() : "";
+        String oldQuery = label.getGmailQuery() != null ? label.getGmailQuery().trim() : "";
+        String newQuery = req.gmailQuery() != null ? req.gmailQuery().trim() : "";
+
+        boolean promptChanged = !oldPrompt.equalsIgnoreCase(newPrompt);
+        boolean queryChanged = !oldQuery.equalsIgnoreCase(newQuery);
+        boolean needsRetraining = promptChanged || queryChanged || req.isResetModel();
+
+        if (req.name() != null && !req.name().isBlank()) {
+            String trimmedName = req.name().trim();
+            String currentGmailName = label.getGmailLabelName() != null ? label.getGmailLabelName() : label.getName();
+            if (!trimmedName.equalsIgnoreCase(currentGmailName)) {
+                try {
+                    gmailClient.renameLabel(currentGmailName, trimmedName);
+                    log.info("Renamed Gmail label from '{}' to '{}'", currentGmailName, trimmedName);
+                } catch (Exception e) {
+                    log.warn("Failed to rename label in Gmail from '{}' to '{}': {}", currentGmailName, trimmedName, e.getMessage());
+                }
+            }
+            label.setName(trimmedName);
+            label.setGmailLabelName(trimmedName);
+        }
+        if (req.icon() != null && !req.icon().isBlank()) {
+            label.setIcon(req.icon().trim());
+        }
+        if (req.prompt() != null && !req.prompt().isBlank()) {
+            label.setPrompt(newPrompt);
+        }
+        if (req.gmailQuery() != null) {
+            label.setGmailQuery(newQuery);
+        }
+
+        if (needsRetraining) {
+            log.info("Label '{}' prompt or query changed. Resetting trained model and previous samples for retraining...", label.getName());
+            if (req.isClearExistingEmails()) {
+                try {
+                    labelSyncService.clearEmails(id);
+                } catch (Exception e) {
+                    log.warn("Failed to clear previous emails during label update for {}: {}", id, e.getMessage());
+                }
+            } else {
+                label.setTrained(false);
+                label.setSampleCount(0);
+                label.setModelVersion(label.getModelVersion() + 1);
+                try {
+                    mlClient.resetLabelData(label.getSlug());
+                } catch (Exception e) {
+                    log.warn("Failed to reset ML data for label {}: {}", label.getSlug(), e.getMessage());
+                }
+            }
+        }
+
+        SmartLabel saved = smartLabelRepository.save(label);
+        return toDto(saved);
+    }
+
+    @DeleteMapping("/{id}")
+    @Transactional
+    public void deleteLabel(@PathVariable Long id) {
+        SmartLabel label = smartLabelRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + id));
+
+        // 1. Untag all emails and reset ML models/data for this label
+        try {
+            labelSyncService.clearEmails(id);
+        } catch (Exception e) {
+            log.warn("Failed to clear emails before deleting label {}: {}", id, e.getMessage());
+        }
+
+        // 2. Delete label completely from Gmail
+        try {
+            if (label.getGmailLabelName() != null && !label.getGmailLabelName().isBlank()) {
+                gmailClient.deleteLabel(label.getGmailLabelName());
+            }
+            if (label.getName() != null && !label.getName().equalsIgnoreCase(label.getGmailLabelName())) {
+                gmailClient.deleteLabel(label.getName());
+            }
+        } catch (Exception e) {
+            log.warn("Failed to delete Gmail label '{}': {}", label.getGmailLabelName(), e.getMessage());
+        }
+
+        // 3. Delete from database
+        smartLabelRepository.delete(label);
+    }
+
+    @GetMapping("/{id}/gmail-stats")
+    public GmailClient.GmailLabelStats getGmailStats(@PathVariable Long id) {
+        SmartLabel label = smartLabelRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + id));
+        return gmailClient.getLabelStats(label.getGmailLabelName());
+    }
+
+    @PostMapping("/hard-reset")
+    public List<SmartLabelDto> hardReset(@RequestParam(defaultValue = "false") boolean clearEmails) {
+        labelSyncService.hardResetTracking(clearEmails);
+        return listLabels();
+    }
+
+    @GetMapping("/{id}/emails")
+    @Transactional(readOnly = true)
+    public List<LabeledEmailDto> listEmails(@PathVariable Long id) {
+        if (!smartLabelRepository.existsById(id)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + id);
+        }
+        return labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(id).stream()
+                .map(e -> new LabeledEmailDto(
+                        e.getId(),
+                        id,
+                        e.getSender(),
+                        e.getSubject(),
+                        e.getSnippet(),
+                        e.getEmailDate(),
+                        e.getConfidence(),
+                        e.getClassificationSource(),
+                        e.isUserCorrected(),
+                        e.getLabeledAt()
+                ))
+                .collect(Collectors.toList());
+    }
+
+    @PostMapping("/{id}/sync")
+    public SyncResultDto sync(@PathVariable Long id, @RequestParam(defaultValue = "100") int max) {
+        return labelSyncService.syncLabelWithProgress(id, max, 25, null);
+    }
+
+    @GetMapping(value = "/{id}/sync-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter syncStream(@PathVariable Long id,
+                                 @RequestParam(defaultValue = "100") int maxCandidates,
+                                 @RequestParam(defaultValue = "25") int targetMatches,
+                                 @RequestParam(defaultValue = "false") boolean useLinearClassifier) {
+        SseEmitter emitter = new SseEmitter(300_000L); // 5-minute timeout for extended deep syncs
+        new Thread(() -> {
+            try {
+                labelSyncService.syncLabelWithProgress(id, maxCandidates, targetMatches, useLinearClassifier, event -> {
+                    try {
+                        emitter.send(SseEmitter.event().data(event));
+                    } catch (Exception e) {
+                        // Client closed or disconnected
+                    }
+                });
+                emitter.complete();
+            } catch (Exception e) {
+                try {
+                    emitter.send(SseEmitter.event().name("error").data(e.getMessage()));
+                    emitter.completeWithError(e);
+                } catch (Exception ignored) {}
+            }
+        }, "sync-worker-" + id).start();
+        return emitter;
+    }
+
+    @PostMapping("/{id}/clear")
+    public int clearEmails(@PathVariable Long id) {
+        return labelSyncService.clearEmails(id);
+    }
+
+    @DeleteMapping("/{id}/emails/{messageId}")
+    public void untagEmail(@PathVariable Long id, @PathVariable String messageId) {
+        labelSyncService.untagEmail(id, messageId);
+    }
+
+    @PostMapping("/{id}/apply-gmail")
+    @Transactional(readOnly = true)
+    public int applyToGmail(@PathVariable Long id) {
+        SmartLabel label = smartLabelRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + id));
+        List<String> ids = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(id).stream()
+                .map(e -> e.getId())
+                .collect(Collectors.toList());
+        gmailClient.batchAddLabel(ids, label.getGmailLabelName());
+        return ids.size();
+    }
+
+    private SmartLabelDto toDto(SmartLabel l) {
+        long count = labeledEmailRepository.countBySmartLabelId(l.getId());
+        boolean isTrainedAndReady = l.isTrained() && count >= 25;
+        return new SmartLabelDto(
+                l.getId(),
+                l.getSlug(),
+                l.getName(),
+                l.getGmailLabelName(),
+                l.getIcon(),
+                l.getPrompt(),
+                l.getGmailQuery(),
+                isTrainedAndReady,
+                (int) count,
+                l.getModelVersion(),
+                count,
+                l.getLastTrainedAt(),
+                l.getCreatedAt()
+        );
+    }
+
+    private String slugify(String input) {
+        return Normalizer.normalize(input, Normalizer.Form.NFD)
+                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .toLowerCase(Locale.ENGLISH)
+                .replaceAll("[^a-z0-9]+", "-")
+                .replaceAll("^-+|-+$", "");
+    }
+}
+
