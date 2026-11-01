@@ -1,136 +1,207 @@
-from fastapi import FastAPI
+import time
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-import os
-import json
-import urllib.request
+from typing import Optional, Dict, Any
 
+from config import COLD_START_THRESHOLD, RETRAIN_STEP
+import embedder
+import classifier
+import dataset
+import threading
 
-app = FastAPI()
+_RETRAIN_LOCK = threading.Lock()
+_ACTIVE_RETRAINING = set()
 
-try:
-    import joblib
-    HAVE_JOBLIB = True
-except ImportError:
-    HAVE_JOBLIB = False
+def _trigger_background_retrain(label_id: str):
+    with _RETRAIN_LOCK:
+        if label_id in _ACTIVE_RETRAINING:
+            return
+        _ACTIVE_RETRAINING.add(label_id)
 
-pipe = None
-if HAVE_JOBLIB and os.path.exists("model/pipeline.joblib"):
-    pipe = joblib.load("model/pipeline.joblib")
+    def _worker():
+        try:
+            print(f"[OmniLabel] Background retraining started for '{label_id}'...")
+            res = classifier.train_model(label_id)
+            dataset.invalidate_stats_cache(label_id)
+            print(f"[OmniLabel] Background retraining complete for '{label_id}': {res}")
+        except Exception as e:
+            print(f"[OmniLabel] Background retraining error for '{label_id}': {e}")
+        finally:
+            with _RETRAIN_LOCK:
+                _ACTIVE_RETRAINING.discard(label_id)
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+
+app = FastAPI(title="OmniLabel ML Service", version="2.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 class ClassifyRequest(BaseModel):
-    subject: str
-    snippet: str
+    label_id: str
+    category_prompt: str
     sender: str = ""
+    subject: str = ""
+    snippet: str = ""
+    force_transformer: bool = True  # Ground Truth: Sentence Transformer evaluated on all dashboard syncs
 
 class ClassifyResponse(BaseModel):
-    label: str
+    is_match: bool
     confidence: float
     source: str
+    is_trained: bool
+    total_samples: int
+    positive_samples: int
+    negative_samples: int
+    model_version: int
+    latency_ms: int
 
-def rule_label(text: str) -> str:
-    t = text.lower()
-    if any(k in t for k in ["rejected", "not selected", "not move forward",
-                            "not moving forward", "n't move forward",
-                            "not be moving forward", "moving forward with other",
-                            "pursue other", "unfortunately"]):
-        return "rejection"
-    if any(k in t for k in ["interview", "onsite", "phone screen"]):
-        return "interview"
-    if any(k in t for k in ["assessment", "codesignal", "hackerrank", "online assessment"]):
-        return "assessment"
-    if any(k in t for k in ["recruiter", "reaching out"]):
-        return "recruiter"
-    if any(k in t for k in ["application received", "thank you for applying",
-                            "successfully received your application",
-                            "thank you for your interest", "thanks for applying"]):
-        return "applied"
-    return "other"
+class FeedbackRequest(BaseModel):
+    label_id: str
+    sender: str = ""
+    subject: str = ""
+    snippet: str = ""
+    is_match: bool
+    is_user_correction: bool = True
 
-@app.post("/classify", response_model=ClassifyResponse)
-def classify(req: ClassifyRequest):
-    text = f"{req.sender} {req.subject} {req.snippet}"
-    if pipe is not None:
-        pred = pipe.predict([text])[0]
-        conf = float(max(pipe.predict_proba([text])[0]))
-        if pred == "other":
-            return ClassifyResponse(label="other", confidence=conf, source="model")
-        sub = rule_label(text)
-        return ClassifyResponse(label=sub if sub != "other" else "applied",
-                                confidence=conf, source="model+rules")
-    return ClassifyResponse(label=rule_label(text), confidence=0.5, source="rules")
+@app.on_event("startup")
+def startup_event():
+    # Warm up Sentence Transformer on service start
+    try:
+        print("[OmniLabel] Initializing Sentence Transformer...")
+        embedder.get_embedder()
+        print("[OmniLabel] ML Service ready.")
+    except Exception as e:
+        print(f"[OmniLabel] Warning during startup: {e}")
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "modelLoaded": pipe is not None}
+    return {
+        "status": "ok",
+        "service": "OmniLabel ML Service",
+        "version": "2.0.0"
+    }
 
-OLLAMA_URL = "http://localhost:11434/api/generate"
-OLLAMA_MODEL = "qwen2.5:3b"
-VALID_PHASES = {"applied", "assessment", "interview", "rejection", "recruiter", "other"}
+@app.get("/status/{label_id}")
+def get_label_status(label_id: str):
+    stats = dataset.get_stats(label_id)
+    is_trained = classifier.is_model_trained(label_id)
+    return {
+        "label_id": label_id,
+        "is_trained": is_trained,
+        **stats
+    }
 
-UNDERSTAND_SYSTEM = """You analyze job-application emails. Read the sender, subject, and snippet, then decide:
-- phase: exactly one of "applied", "assessment", "interview", "rejection", "recruiter", "other"
-- company: the employer company name (not the job board or sender domain), or "Unknown"
-- role: the job title as a clean title (e.g. "Software Engineer Intern"), or "Unknown"
+@app.post("/classify", response_model=ClassifyResponse)
+def classify_email(req: ClassifyRequest):
+    start_time = time.time()
+    text = f"{req.sender} {req.subject} {req.snippet}".strip()
+    label_id = req.label_id
+    
+    # 1. Fast Classifier Inference (reserved for future 4-hr background cron when force_transformer is False)
+    if not req.force_transformer and classifier.is_model_trained(label_id):
+        pred = classifier.predict(label_id, text)
+        if pred is not None:
+            is_match, conf, source = pred
+            stats = dataset.get_stats(label_id)
+            latency_ms = int((time.time() - start_time) * 1000)
+            return ClassifyResponse(
+                is_match=is_match,
+                confidence=conf,
+                source=source,
+                is_trained=True,
+                total_samples=stats["total_samples"],
+                positive_samples=stats["positive_samples"],
+                negative_samples=stats["negative_samples"],
+                model_version=stats["model_version"],
+                latency_ms=latency_ms
+            )
 
-Phase meanings:
-- applied: confirms an application was received or submitted
-- assessment: online assessment / coding challenge invite, reminder, or expiry (CodeSignal, HackerRank, etc.)
-- interview: interview invitation or scheduling
-- rejection: the candidate will not move forward
-- recruiter: a recruiter reaching out about a role (not an application confirmation)
-- other: not a job-application email
+    # 2. Ground Truth: Fast-Path Zero-shot Dense Embedding via SentenceTransformer (~7-10ms)
+    is_match, conf, source = classifier.zero_shot_predict(req.category_prompt, text)
 
-Examples — follow these exactly:
+    # Log to training dataset
+    dataset.add_sample(label_id, text, is_match, weight=1.0, source=source)
+    stats = dataset.get_stats(label_id)
 
-Sender: Duolingo Careers <careers@duolingo.com>
-Subject: An update on your application
-Snippet: Thank you for your interest in Duolingo. After careful consideration, we have decided not to move forward with your candidacy at this time.
-{"phase": "rejection", "company": "Duolingo", "role": "Software Engineer Intern"}
+    # 4. Check if we hit the threshold of 25 positive matching emails to train the first model,
+    # or if we have accumulated enough new samples (RETRAIN_STEP) to retrain the existing model
+    if stats["is_ready_for_training"]:
+        if not classifier.is_model_trained(label_id):
+            print(f"[OmniLabel] Initial training target reached ({stats['positive_samples']} pos / {stats['negative_samples']} neg). Training initial model for '{label_id}'...")
+            train_result = classifier.train_model(label_id)
+            print(f"[OmniLabel] Initial training result: {train_result}")
+            dataset.invalidate_stats_cache(label_id)
+            stats = dataset.get_stats(label_id)
+        elif stats["samples_since_last_train"] >= RETRAIN_STEP:
+            # Retrain model with new emails in background thread so streaming latency is unaffected
+            _trigger_background_retrain(label_id)
 
-Sender: Company Careers <noreply@ashbyhq.com>
-Subject: Your application to Superhuman
-Snippet: Unfortunately, we won't be able to move forward. We appreciate your interest in the Software Engineering Intern role and wish you luck.
-{"phase": "rejection", "company": "Superhuman", "role": "Software Engineering Intern"}
+    is_now_trained = classifier.is_model_trained(label_id)
+    latency_ms = int((time.time() - start_time) * 1000)
+    return ClassifyResponse(
+        is_match=is_match,
+        confidence=conf,
+        source=source,
+        is_trained=is_now_trained,
+        total_samples=stats["total_samples"],
+        positive_samples=stats["positive_samples"],
+        negative_samples=stats["negative_samples"],
+        model_version=stats["model_version"],
+        latency_ms=latency_ms
+    )
 
-Sender: Gilead Sciences Talent <talent@gilead.com>
-Subject: Your application has been received
-Snippet: Thank you for applying to the Intern - Development position. Your application is under review. Next steps may include an online assessment or interview.
-{"phase": "applied", "company": "Gilead Sciences", "role": "Intern - Development"}
+@app.post("/feedback")
+def submit_feedback(req: FeedbackRequest):
+    text = f"{req.sender} {req.subject} {req.snippet}".strip()
+    weight = 3.0 if req.is_user_correction else 1.0
+    source = "user_correction" if req.is_user_correction else "user_confirm"
 
-Sender: CodeSignal <notifications@codesignal.com>
-Subject: Action required: Complete your Ramp assessment
-Snippet: Ramp has invited you to take the Frontend Challenge on CodeSignal. You have 7 days to complete it. Click here to start.
-{"phase": "assessment", "company": "Ramp", "role": "Unknown"}
+    total = dataset.add_sample(req.label_id, text, req.is_match, weight=weight, source=source)
+    stats = dataset.get_stats(req.label_id)
 
-Respond with ONLY a JSON object like {"phase": "applied", "company": "Amgen", "role": "Software Engineer Intern"}. No other text.
-If the email confirms your application was received, it is "applied" — even if it mentions assessments or interviews as possible future steps. Only use "assessment" if the email explicitly asks you to complete a test now.
-"""
+    # Auto-retrain if we have accumulated enough new samples, or immediately if this is a user correction
+    retrained = False
+    if stats["is_ready_for_training"] and (stats["samples_since_last_train"] >= RETRAIN_STEP or req.is_user_correction):
+        print(f"[OmniLabel] Retraining trigger met (+{stats['samples_since_last_train']} samples, user_correction={req.is_user_correction}) for '{req.label_id}'...")
+        classifier.train_model(req.label_id)
+        dataset.invalidate_stats_cache(req.label_id)
+        stats = dataset.get_stats(req.label_id)
+        retrained = True
 
-def ollama_understand(sender: str, subject: str, snippet: str) -> dict:
-    prompt = f"{UNDERSTAND_SYSTEM}\n\nSender: {sender}\nSubject: {subject}\nSnippet: {snippet}"
-    body = json.dumps({
-        "model": OLLAMA_MODEL,
-        "prompt": prompt,
-        "format": "json",          # Ollama guarantees valid JSON back
-        "stream": False,
-        "options": {"temperature": 0, "num_predict": 100, "num_ctx": 2048},
-    }).encode()
-    req = urllib.request.Request(OLLAMA_URL, data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        outer = json.loads(resp.read().decode())
-    data = json.loads(outer["response"])
-    phase = str(data.get("phase", "other")).strip().lower()
-    if phase not in VALID_PHASES:
-        phase = "other"
-    company = str(data.get("company", "Unknown")).strip() or "Unknown"
-    role = str(data.get("role", "Unknown")).strip() or "Unknown"
-    return {"phase": phase, "company": company, "role": role, "source": "ollama"}
+    return {
+        "status": "success",
+        "label_id": req.label_id,
+        "total_samples": stats["total_samples"],
+        "retrained": retrained,
+        "model_version": stats["model_version"]
+    }
 
-@app.post("/understand")
-def understand(req: ClassifyRequest):
-    try:
-        return ollama_understand(req.sender, req.subject, req.snippet)
-    except Exception:
-        text = f"{req.sender} {req.subject} {req.snippet}"
-        return {"phase": rule_label(text),
-                "company": "Unknown", "role": "Unknown", "source": "rules-fallback"}
+@app.post("/train/{label_id}")
+def trigger_training(label_id: str):
+    dataset.invalidate_stats_cache(label_id)
+    result = classifier.train_model(label_id)
+    dataset.invalidate_stats_cache(label_id)
+    if not result.get("success", False):
+        raise HTTPException(status_code=400, detail=result.get("error", "Training failed"))
+    return result
+
+@app.post("/clear/{label_id}")
+def clear_label_data(label_id: str):
+    dataset.clear_dataset(label_id)
+    classifier.delete_model(label_id)
+    return {"status": "cleared", "label_id": label_id}
+
+@app.post("/clear-all")
+def clear_all_data():
+    dataset.clear_all()
+    classifier.clear_all_models()
+    return {"status": "cleared_all"}
+
