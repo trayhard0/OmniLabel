@@ -1,0 +1,134 @@
+import type { SmartLabel, LabeledEmail, SyncResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
+
+const BASE_URL = "/api/labels";
+
+export async function fetchLabels(): Promise<SmartLabel[]> {
+  const r = await fetch(BASE_URL);
+  if (!r.ok) throw new Error(`Failed to fetch labels: ${r.status}`);
+  return r.json();
+}
+
+export async function fetchLabelEmails(labelId: number): Promise<LabeledEmail[]> {
+  const r = await fetch(`${BASE_URL}/${labelId}/emails`);
+  if (!r.ok) throw new Error(`Failed to fetch emails: ${r.status}`);
+  return r.json();
+}
+
+export async function syncLabel(labelId: number, max = 50): Promise<SyncResult> {
+  const r = await fetch(`${BASE_URL}/${labelId}/sync?max=${max}`, { method: "POST" });
+  if (!r.ok) throw new Error(`Sync failed: ${r.status}`);
+  return r.json();
+}
+
+export function syncLabelStream(
+  labelId: number,
+  onEvent: (event: SyncProgressEvent) => void,
+  onError: (err: any) => void,
+  onDone: () => void,
+  maxCandidates = 100,
+  targetMatches = 25,
+  useLinearClassifier = false
+): () => void {
+  const url = `${BASE_URL}/${labelId}/sync-stream?maxCandidates=${maxCandidates}&targetMatches=${targetMatches}&useLinearClassifier=${useLinearClassifier}`;
+  const es = new EventSource(url);
+  let isDone = false;
+
+  es.onmessage = (e) => {
+    try {
+      const data: SyncProgressEvent = JSON.parse(e.data);
+      onEvent(data);
+      if (data.type === "complete") {
+        isDone = true;
+        es.close();
+        onDone();
+      }
+    } catch (err) {
+      console.error("Failed to parse sync event", err);
+    }
+  };
+
+  es.onerror = (e) => {
+    if (isDone) return;
+    // When server completes or closes normally, browser triggers error event with CLOSED readyState
+    if (es.readyState === EventSource.CLOSED) {
+      isDone = true;
+      es.close();
+      onDone();
+      return;
+    }
+    es.close();
+    onError(e);
+  };
+
+  return () => {
+    isDone = true;
+    es.close();
+  };
+}
+
+export async function untagEmail(labelId: number, messageId: string): Promise<void> {
+  const r = await fetch(`${BASE_URL}/${labelId}/emails/${messageId}`, { method: "DELETE" });
+  if (!r.ok) throw new Error(`Failed to untag email: ${r.status}`);
+}
+
+export async function createLabel(data: CreateLabelRequest): Promise<SmartLabel> {
+  const r = await fetch(BASE_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  if (!r.ok) throw new Error(`Failed to create label: ${r.status}`);
+  return r.json();
+}
+
+export async function updateLabel(labelId: number, data: UpdateLabelRequest): Promise<SmartLabel> {
+  const r = await fetch(`${BASE_URL}/${labelId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  if (!r.ok) throw new Error(`Failed to update label: ${r.status}`);
+  return r.json();
+}
+
+export async function deleteLabel(labelId: number): Promise<void> {
+  const r = await fetch(`${BASE_URL}/${labelId}`, { method: "DELETE" });
+  if (!r.ok) throw new Error(`Failed to delete label: ${r.status}`);
+}
+
+export async function clearLabel(labelId: number): Promise<void> {
+  const r = await fetch(`${BASE_URL}/${labelId}/clear`, { method: "POST" });
+  if (!r.ok) throw new Error(`Failed to clear label: ${r.status}`);
+}
+
+export async function hardReset(clearEmails = false): Promise<SmartLabel[]> {
+  const r = await fetch(`${BASE_URL}/hard-reset?clearEmails=${clearEmails}`, { method: "POST" });
+  if (!r.ok) throw new Error(`Hard reset failed: ${r.status}`);
+  return r.json();
+}
+
+export async function applyToGmail(labelId: number): Promise<number> {
+  const r = await fetch(`${BASE_URL}/${labelId}/apply-gmail`, { method: "POST" });
+  if (!r.ok) throw new Error(`Failed to apply labels in Gmail: ${r.status}`);
+  return r.json();
+}
+
+export interface GmailLabelStats {
+  id: string;
+  name: string;
+  messagesTotal: number;
+  messagesUnread: number;
+  threadsTotal: number;
+  threadsUnread: number;
+}
+
+export async function fetchGmailStats(labelId: number): Promise<GmailLabelStats | null> {
+  try {
+    const r = await fetch(`${BASE_URL}/${labelId}/gmail-stats`);
+    if (!r.ok) return null;
+    return r.json();
+  } catch {
+    return null;
+  }
+}
+
