@@ -1,6 +1,6 @@
 """Benchmark the classifier against the frozen 250-email set.
 
-For each of the 7 labels, feed all 250 emails through classify_batch
+For each of the 7 labels, feed all 250 emails through classify_labels (embed once, score every label)
 exactly as the app would, using the few-word prompt a user would type.
 Compare predicted is_match against the hand-labeled ground truth and
 print precision, recall, F1, false positives, false negatives per label,
@@ -17,7 +17,7 @@ from pathlib import Path
 # classifier.py lives one folder up from benchmark/
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from classifier import classify_batch
+from classifier import classify_labels
 
 LABELS = [
     "job applications",
@@ -37,8 +37,10 @@ def main():
 
     total_tp = total_fp = total_fn = total_tn = 0
 
+    results_by_label = classify_labels(LABELS, emails)
+
     for label in LABELS:
-        results, _latency_ms = classify_batch(label, emails)
+        results = results_by_label[label]
 
         tp = fp = fn = tn = 0
         for email, result in zip(emails, results):

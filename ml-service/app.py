@@ -1,4 +1,3 @@
-import time
 from contextlib import asynccontextmanager
 from typing import List
 from fastapi import FastAPI
@@ -40,9 +39,6 @@ class ClassifyRequest(BaseModel):
 
 class ClassifyResponse(BaseModel):
     is_match: bool
-    confidence: float
-    source: str
-    latency_ms: int
 
 class BatchEmailItem(BaseModel):
     id: str = ""
@@ -59,9 +55,7 @@ class BatchClassifyRequest(BaseModel):
 class BatchItemResult(BaseModel):
     id: str
     is_match: bool
-    confidence: float
-    source: str
-    latency_ms: float
+    effective_score: float = 0.0
     raw_similarity: float = 0.0
     negative_similarity: float = 0.0
     is_noise: bool = False
@@ -70,7 +64,6 @@ class BatchItemResult(BaseModel):
 
 class BatchClassifyResponse(BaseModel):
     results: List[BatchItemResult]
-    batch_latency_ms: int
     batch_size: int
 
 @app.get("/health")
@@ -85,27 +78,21 @@ def health():
 
 @app.post("/classify", response_model=ClassifyResponse)
 def classify_email(req: ClassifyRequest):
-    is_match, conf, source, lat_ms = classifier.zero_shot_predict(
+    is_match = classifier.zero_shot_predict(
         req.category_prompt,
         req.sender,
         req.subject,
         req.snippet,
         req.is_promotional
     )
-    return ClassifyResponse(
-        is_match=is_match,
-        confidence=conf,
-        source=source,
-        latency_ms=int(round(lat_ms))
-    )
+    return ClassifyResponse(is_match=is_match)
 
 @app.post("/classify-batch", response_model=BatchClassifyResponse)
 def classify_batch_endpoint(req: BatchClassifyRequest):
     emails_payload = [e.dict() for e in req.emails]
-    results, batch_lat_ms = classifier.classify_batch(req.category_prompt, emails_payload)
+    results = classifier.classify_batch(req.category_prompt, emails_payload)
 
     return BatchClassifyResponse(
         results=[BatchItemResult(**r) for r in results],
-        batch_latency_ms=batch_lat_ms,
         batch_size=len(results)
     )
