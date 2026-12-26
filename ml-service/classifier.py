@@ -1,3 +1,4 @@
+from functools import lru_cache
 import numpy as np
 from typing import Tuple, Dict, Any, List
 from embedder import get_embedder
@@ -13,11 +14,9 @@ from config import (
     ANCHOR_MASK_THRESHOLD,
 )
 
-_PROMPT_EMBEDDINGS: Dict[str, np.ndarray] = {}
 _NEGATIVE_VECTORS: np.ndarray = None
 _PROMO_PROFILE_VEC: np.ndarray = None
 _COMPLETED_PROFILE_VEC: np.ndarray = None
-_SOLICITATION_PROFILE_VEC: np.ndarray = None
 
 # Pragmatic functional profiles
 PROMO_PROFILE = (
@@ -25,9 +24,6 @@ PROMO_PROFILE = (
 )
 ACTION_COMPLETED_PROFILE = (
     "confirmed completed received status update submitted processed fulfilled arrived scheduled receipt invoice delivery"
-)
-SOLICITATION_PROFILE = (
-    "commercial promotional advertisement, flash sale discount coupon, clearance sale, promo code, shopping deals, limited time offer, shop now, earn rewards points"
 )
 
 # Universal Negative Anchors targeting ubiquitous email noise
@@ -49,28 +45,26 @@ def get_negative_vectors() -> np.ndarray:
         _NEGATIVE_VECTORS = embedder.encode(UNIVERSAL_NEGATIVE_ANCHORS)
     return _NEGATIVE_VECTORS
 
-def get_state_vectors() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    global _PROMO_PROFILE_VEC, _COMPLETED_PROFILE_VEC, _SOLICITATION_PROFILE_VEC
+def get_state_vectors() -> Tuple[np.ndarray, np.ndarray]:
+    global _PROMO_PROFILE_VEC, _COMPLETED_PROFILE_VEC
     if _PROMO_PROFILE_VEC is None:
         embedder = get_embedder()
-        profiles = [PROMO_PROFILE, ACTION_COMPLETED_PROFILE, SOLICITATION_PROFILE]
+        profiles = [PROMO_PROFILE, ACTION_COMPLETED_PROFILE]
         vecs = embedder.encode(profiles)
         _PROMO_PROFILE_VEC = vecs[0].flatten()
         _COMPLETED_PROFILE_VEC = vecs[1].flatten()
-        _SOLICITATION_PROFILE_VEC = vecs[2].flatten()
-    return _PROMO_PROFILE_VEC, _COMPLETED_PROFILE_VEC, _SOLICITATION_PROFILE_VEC
+    return _PROMO_PROFILE_VEC, _COMPLETED_PROFILE_VEC
 
+@lru_cache(maxsize=256)
 def get_category_vector(category_prompt: str) -> np.ndarray:
-    if category_prompt not in _PROMPT_EMBEDDINGS:
-        embedder = get_embedder()
-        _PROMPT_EMBEDDINGS[category_prompt] = embedder.encode(category_prompt).flatten()
-    return _PROMPT_EMBEDDINGS[category_prompt]
+    embedder = get_embedder()
+    return embedder.encode(category_prompt).flatten()
 
 def embed_emails(emails: List[Dict[str, Any]]):
-    """Embed subject and snippet texts once. Returns (subj_vecs, body_vecs)."""
+    """Embed subject and snippet texts once. Returns (subj_vecs, snippet_vecs)."""
     embedder = get_embedder()
     subj_texts = []
-    body_texts = []
+    snippet_texts = []
     for e in emails:
         sender = (e.get("sender") or "").strip()
         subject = (e.get("subject") or "").strip()
@@ -84,9 +78,9 @@ def embed_emails(emails: List[Dict[str, Any]]):
         else:
             s_text = "Empty subject"
         subj_texts.append(s_text)
-        body_texts.append(snippet if snippet else s_text)
+        snippet_texts.append(snippet if snippet else s_text)
     n = len(emails)
-    combined_vecs = embedder.encode(subj_texts + body_texts)
+    combined_vecs = embedder.encode(subj_texts + snippet_texts)
     return combined_vecs[:n], combined_vecs[n:]
 
 
@@ -94,14 +88,14 @@ def classify_with_vectors(
     category_prompt: str,
     emails: List[Dict[str, Any]],
     subj_vecs: np.ndarray,
-    body_vecs: np.ndarray,
+    snippet_vecs: np.ndarray,
     w_subj: float = SUBJECT_WEIGHT,
-    w_body: float = BODY_WEIGHT
+    w_snippet: float = BODY_WEIGHT
 ) -> List[Dict[str, Any]]:
     """Score pre-embedded emails against one label. No embedding happens here."""
     cat_vec = get_category_vector(category_prompt)
     neg_vecs = get_negative_vectors()
-    v_promo, v_completed, v_solicitation = get_state_vectors()
+    v_promo, v_completed = get_state_vectors()
 
     promo_affinity = float(cat_vec @ v_promo)
     affinity_delta = float(np.clip((promo_affinity - PROMOTIONAL_AFFINITY_BASELINE) / 0.15, -1.0, 1.0))
@@ -112,13 +106,13 @@ def classify_with_vectors(
     active_neg_vecs = neg_vecs[active_mask] if has_active_neg else None
 
     n = len(emails)
-    raw_sims = (w_subj * (subj_vecs @ cat_vec)) + (w_body * (body_vecs @ cat_vec))
-    state_biases = (subj_vecs @ v_completed) - (subj_vecs @ v_solicitation)
+    raw_sims = (w_subj * (subj_vecs @ cat_vec)) + (w_snippet * (snippet_vecs @ cat_vec))
+    state_biases = (subj_vecs @ v_completed) - (subj_vecs @ v_promo)
 
     if has_active_neg:
         max_negs = np.maximum(
             (subj_vecs @ active_neg_vecs.T).max(axis=1),
-            (body_vecs @ active_neg_vecs.T).max(axis=1)
+            (snippet_vecs @ active_neg_vecs.T).max(axis=1)
         )
     else:
         max_negs = np.zeros(n, dtype=np.float32)
@@ -131,16 +125,13 @@ def classify_with_vectors(
         is_promotional = bool(e.get("is_promotional", False))
 
         if is_promotional:
-            meta_adj = METADATA_PROMO_WEIGHT if affinity_delta > 0 else -METADATA_PROMO_WEIGHT
+            meta_adj = METADATA_PROMO_WEIGHT * affinity_delta
         else:
             meta_adj = 0.0
 
         state_adj = 0.0
-        if is_promotional:
-            if affinity_delta < 0 and state_bias < 0:
-                state_adj = -min(SOLICITATION_PENALTY_WEIGHT, -state_bias * 0.4)
-            elif affinity_delta > 0 and state_bias < 0:
-                state_adj = min(SOLICITATION_PENALTY_WEIGHT, -state_bias * 0.4)
+        if is_promotional and state_bias < 0:
+            state_adj = affinity_delta * min(SOLICITATION_PENALTY_WEIGHT, -state_bias * 0.4)
 
         effective_score = raw_sim + meta_adj + state_adj
 
@@ -168,27 +159,27 @@ def classify_batch(
     category_prompt: str,
     emails: List[Dict[str, Any]],
     w_subj: float = SUBJECT_WEIGHT,
-    w_body: float = BODY_WEIGHT
+    w_snippet: float = BODY_WEIGHT
 ) -> List[Dict[str, Any]]:
     """One label against many emails. Embeds the emails, then scores."""
     if not emails:
         return []
-    subj_vecs, body_vecs = embed_emails(emails)
-    return classify_with_vectors(category_prompt, emails, subj_vecs, body_vecs, w_subj, w_body)
+    subj_vecs, snippet_vecs = embed_emails(emails)
+    return classify_with_vectors(category_prompt, emails, subj_vecs, snippet_vecs, w_subj, w_snippet)
 
 
 def classify_labels(
     category_prompts: List[str],
     emails: List[Dict[str, Any]],
     w_subj: float = SUBJECT_WEIGHT,
-    w_body: float = BODY_WEIGHT
+    w_snippet: float = BODY_WEIGHT
 ) -> Dict[str, List[Dict[str, Any]]]:
     """Many labels against many emails. Embeds the emails ONCE, scores each label."""
     if not emails:
         return {prompt: [] for prompt in category_prompts}
-    subj_vecs, body_vecs = embed_emails(emails)
+    subj_vecs, snippet_vecs = embed_emails(emails)
     return {
-        prompt: classify_with_vectors(prompt, emails, subj_vecs, body_vecs, w_subj, w_body)
+        prompt: classify_with_vectors(prompt, emails, subj_vecs, snippet_vecs, w_subj, w_snippet)
         for prompt in category_prompts
     }
 
