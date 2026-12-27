@@ -464,7 +464,7 @@ def run_and_print_experiment_c(
     hold_idx: np.ndarray,
 ) -> None:
     print("\n" + "=" * 98)
-    print(f"EXPERIMENT C: SENDER MEMORY  (Exp A max k=5, {format_weights(best_w)}, exact sender match)")
+    print(f"EXPERIMENT C: SENDER MEMORY  (Exp A max k=5 and k=10, {format_weights(best_w)}, exact sender match)")
     print("  Note: tuning uses leave-one-out sender match (no self-match); holdout matches all tune positives.")
     print("=" * 98)
 
@@ -500,34 +500,319 @@ def run_and_print_experiment_c(
             if senders[g] and senders[g] in known_senders:
                 hold_sender_match[l_idx, h_pos] = 1.0
 
-    t_max, h_max, _, _, valid_mask = compute_anchor_scores(
-        best_w,
-        5,
-        sender_vecs,
-        subj_vecs,
-        snippet_vecs,
-        cat_sender_sims,
-        cat_subj_sims,
-        cat_snip_sims,
-        truth,
-        tune_idx,
-        hold_idx,
-    )
-
     tune_truth = truth[:, tune_idx]
     hold_truth = truth[:, hold_idx]
-    print(f"{'bonus':>6s} | {'P':>6s} {'R':>6s} {'F1':>6s} {'F0.5':>6s} {'TP':>3s} {'FP':>3s} {'FN':>3s}")
-    print("-" * 50)
-    for bonus in SENDER_BONUSES:
-        t_scores = t_max + bonus * tune_sender_match
-        h_scores = h_max + bonus * hold_sender_match
-        thrs = tune_thresholds_f05(t_scores, tune_truth, valid_mask=valid_mask)
-        h_preds = h_scores >= thrs[:, None]
-        hm = micro_metrics(h_preds, hold_truth)
-        print(
-            f"{bonus:6.2f} | {hm['p']:6.3f} {hm['r']:6.3f} {hm['f1']:6.3f} {hm['f05']:6.4f} "
-            f"{hm['tp']:3d} {hm['fp']:3d} {hm['fn']:3d}"
+    total_hold_pairs = int(hold_truth.size)
+
+    for k in (5, 10):
+        t_max, h_max, _, _, valid_mask = compute_anchor_scores(
+            best_w,
+            k,
+            sender_vecs,
+            subj_vecs,
+            snippet_vecs,
+            cat_sender_sims,
+            cat_subj_sims,
+            cat_snip_sims,
+            truth,
+            tune_idx,
+            hold_idx,
         )
+
+        print(f"\n--- k = {k} ---")
+        print(
+            f"{'bonus':>6s} | {'P':>6s} {'R':>6s} {'F1':>6s} {'F0.5':>6s}"
+            f" {'TP':>3s} {'FP':>3s} {'FN':>3s} {'TN':>3s}"
+        )
+        print("-" * 54)
+        for bonus in SENDER_BONUSES:
+            t_scores = t_max + bonus * tune_sender_match
+            h_scores = h_max + bonus * hold_sender_match
+            thrs = tune_thresholds_f05(t_scores, tune_truth, valid_mask=valid_mask)
+            h_preds = h_scores >= thrs[:, None]
+            hm = micro_metrics(h_preds, hold_truth)
+            tn = total_hold_pairs - hm["tp"] - hm["fp"] - hm["fn"]
+            print(
+                f"{bonus:6.2f} | {hm['p']:6.3f} {hm['r']:6.3f} {hm['f1']:6.3f} {hm['f05']:6.4f} "
+                f"{hm['tp']:3d} {hm['fp']:3d} {hm['fn']:3d} {tn:3d}"
+            )
+
+
+def sender_disjoint_split(
+    emails: List[dict],
+    truth: np.ndarray,
+    hold_target: int,
+    seed: int,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Deterministic sender-disjoint split (no sender appears in both splits).
+
+    Groups emails by stripped sender string, shuffles sender groups with `seed`,
+    and greedily assigns whole sender groups to holdout until reaching ~hold_target
+    emails while trying to keep every label represented in both splits.
+    """
+    groups: Dict[str, List[int]] = {}
+    for idx, e in enumerate(emails):
+        snd = (e.get("sender") or "").strip()
+        groups.setdefault(snd, []).append(idx)
+
+    sender_keys = sorted(groups.keys())
+    rng = np.random.default_rng(seed)
+    rng.shuffle(sender_keys)
+
+    total_pos = truth.sum(axis=1)
+    hold_pos = np.zeros(truth.shape[0], dtype=int)
+    hold_set: Set[str] = set()
+    hold_count = 0
+
+    def can_move_to_hold(key: str) -> bool:
+        idxs = groups[key]
+        grp_pos = truth[:, idxs].sum(axis=1)
+        # Never leave any label with 0 positives in tuning
+        remaining = total_pos - (hold_pos + grp_pos)
+        return bool(np.all(remaining >= 1))
+
+    # First pass: prioritize covering any label that currently has 0 positives in holdout
+    for key in sender_keys:
+        if np.all(hold_pos >= 1):
+            break
+        idxs = groups[key]
+        grp_pos = truth[:, idxs].sum(axis=1)
+        covers_missing = bool(np.any((hold_pos == 0) & (grp_pos > 0)))
+        if covers_missing and can_move_to_hold(key):
+            hold_set.add(key)
+            hold_pos += grp_pos
+            hold_count += len(idxs)
+
+    # Second pass: greedily add whole sender groups until reaching ~hold_target
+    for key in sender_keys:
+        if key in hold_set:
+            continue
+        if hold_count >= hold_target:
+            break
+        idxs = groups[key]
+        if not can_move_to_hold(key):
+            continue
+        # Stop if adding this group moves us further from hold_target than stopping now
+        if abs((hold_count + len(idxs)) - hold_target) > abs(hold_count - hold_target):
+            continue
+        grp_pos = truth[:, idxs].sum(axis=1)
+        hold_set.add(key)
+        hold_pos += grp_pos
+        hold_count += len(idxs)
+
+    tune_idx = np.sort(
+        np.array(
+            [i for k in sender_keys if k not in hold_set for i in groups[k]],
+            dtype=int,
+        )
+    )
+    hold_idx = np.sort(
+        np.array(
+            [i for k in sender_keys if k in hold_set for i in groups[k]],
+            dtype=int,
+        )
+    )
+    return tune_idx, hold_idx
+
+
+def run_and_print_experiment_d(
+    emails: List[dict],
+    sender_vecs: np.ndarray,
+    subj_vecs: np.ndarray,
+    snippet_vecs: np.ndarray,
+    cat_sender_sims: np.ndarray,
+    cat_subj_sims: np.ndarray,
+    cat_snip_sims: np.ndarray,
+    truth: np.ndarray,
+) -> None:
+    exp_d_weights = (0.5, 0.0, 0.5)  # sender 0.5 / subject 0.0 / snippet 0.5
+    hold_target = len(emails) - TUNE_SIZE
+
+    d_tune_idx, d_hold_idx = sender_disjoint_split(emails, truth, hold_target, SEED)
+    senders = [(e.get("sender") or "").strip() for e in emails]
+    tune_senders: Set[str] = {senders[int(i)] for i in d_tune_idx}
+    hold_senders: Set[str] = {senders[int(i)] for i in d_hold_idx}
+    overlap = tune_senders & hold_senders
+
+    print("\n" + "=" * 98)
+    print(
+        f"EXPERIMENT D: SENDER-DISJOINT HOLDOUT  "
+        f"(seed={SEED}, weights {format_weights(exp_d_weights)}, max-over-anchors)"
+    )
+    print("=" * 98)
+    print(
+        f"Split: {len(d_tune_idx)} tune ({len(tune_senders)} unique senders) / "
+        f"{len(d_hold_idx)} holdout ({len(hold_senders)} unique senders)"
+    )
+    print(f"Sender overlap count: {len(overlap)} (assert zero)")
+    assert len(overlap) == 0, f"Expected zero sender overlap, found {len(overlap)}"
+
+    print("\nPer-label positive counts (tune / holdout):")
+    for i, label in enumerate(LABELS):
+        t_pos = int(truth[i, d_tune_idx].sum())
+        h_pos = int(truth[i, d_hold_idx].sum())
+        print(f"  {label:26s}  tune {t_pos:3d}  hold {h_pos:3d}")
+
+    d_tune_truth = truth[:, d_tune_idx]
+    d_hold_truth = truth[:, d_hold_idx]
+    total_hold_pairs = int(d_hold_truth.size)
+
+    # Same-split prompt-only baseline (few-word prompts, raw sender/snippet weighted sim)
+    prompt_scores = weighted_sim_matrix(
+        exp_d_weights, cat_sender_sims, cat_subj_sims, cat_snip_sims
+    )
+    prompt_thrs = tune_thresholds_f05(prompt_scores[:, d_tune_idx], d_tune_truth)
+    prompt_hold_preds = prompt_scores[:, d_hold_idx] >= prompt_thrs[:, None]
+    pm = micro_metrics(prompt_hold_preds, d_hold_truth)
+    p_tn = total_hold_pairs - pm["tp"] - pm["fp"] - pm["fn"]
+    print(
+        f"\nBASELINE prompt-only ({format_weights(exp_d_weights)}): "
+        f"HOLD P {pm['p']:.3f} R {pm['r']:.3f} F1 {pm['f1']:.3f} F0.5 {pm['f05']:.4f} "
+        f"(TP {pm['tp']:3d} FP {pm['fp']:3d} FN {pm['fn']:3d} TN {p_tn:3d})"
+    )
+
+    # Pairwise weighted similarity across all emails for anchor selection & LOO scoring
+    n_labels = len(LABELS)
+    pair_sim = weighted_sim_matrix(
+        exp_d_weights,
+        sender_vecs @ sender_vecs.T,
+        subj_vecs @ subj_vecs.T,
+        snippet_vecs @ snippet_vecs.T,
+    )
+    tune_pos_map = {int(g): pos for pos, g in enumerate(d_tune_idx)}
+
+    k_b0_preds: Dict[int, np.ndarray] = {}
+    k_b0_thrs: Dict[int, np.ndarray] = {}
+    k_anchor_counts: Dict[int, List[int]] = {}
+    k_chosen: Dict[int, List[np.ndarray]] = {}
+    k10_hold_scores = None
+
+    print(
+        "\nThreshold method: LOO anchor scores (each anchor scored max-over-other-anchors; "
+        "non-anchor tune positives & all tune negatives scored max-over-all-anchors), "
+        "maximizing F0.5."
+    )
+    print(f"\n{'k':>2s} | {'P':>6s} {'R':>6s} {'F1':>6s} {'F0.5':>6s} {'TP':>3s} {'FP':>3s} {'FN':>3s} {'TN':>3s}")
+    print("-" * 50)
+
+    for k in (5, 10):
+        h_scores = np.zeros((n_labels, d_hold_idx.size), dtype=np.float64)
+        thrs = np.zeros(n_labels, dtype=np.float64)
+        counts: List[int] = []
+        chosen_list: List[np.ndarray] = []
+
+        for l_idx in range(n_labels):
+            tune_pos_global = d_tune_idx[truth[l_idx, d_tune_idx]]
+            actual_k = min(k, len(tune_pos_global))
+            chosen = select_diverse_anchors(
+                tune_pos_global,
+                actual_k,
+                prompt_scores[l_idx],
+                pair_sim,
+            )
+            counts.append(len(chosen))
+            chosen_list.append(chosen)
+
+            # Build tuning score vector:
+            #   - All tuning emails initially scored max-over-all-chosen-anchors
+            #   - Each chosen anchor replaced with max-over-OTHER-chosen-anchors (LOO)
+            t_scores = pair_sim[np.ix_(chosen, d_tune_idx)].max(axis=0).astype(np.float64)
+            for pos_a, g_a in enumerate(chosen):
+                t_pos = tune_pos_map[int(g_a)]
+                if len(chosen) > 1:
+                    others = np.delete(chosen, pos_a)
+                    t_scores[t_pos] = float(pair_sim[others, int(g_a)].max())
+                else:
+                    t_scores[t_pos] = 0.0
+
+            # Holdout scored max-over-all-chosen-anchors
+            h_scores[l_idx] = pair_sim[np.ix_(chosen, d_hold_idx)].max(axis=0)
+
+            # Choose threshold maximizing F0.5 on the LOO tuning sample
+            y_tune = d_tune_truth[l_idx]
+            best_f05 = -1.0
+            best_thr = 0.5
+            for t in THR_GRID:
+                pred = t_scores >= t
+                tp = int(np.count_nonzero(pred & y_tune))
+                fp = int(np.count_nonzero(pred & (~y_tune)))
+                fn = int(np.count_nonzero((~pred) & y_tune))
+                denom = 1.25 * tp + 0.25 * fn + fp
+                f05 = (1.25 * tp / denom) if denom else 0.0
+                if f05 > best_f05:
+                    best_f05 = f05
+                    best_thr = float(t)
+            thrs[l_idx] = best_thr
+
+        h_preds = h_scores >= thrs[:, None]
+        hm = micro_metrics(h_preds, d_hold_truth)
+        tn = total_hold_pairs - hm["tp"] - hm["fp"] - hm["fn"]
+        print(
+            f"{k:2d} | {hm['p']:6.3f} {hm['r']:6.3f} {hm['f1']:6.3f} {hm['f05']:6.4f} "
+            f"{hm['tp']:3d} {hm['fp']:3d} {hm['fn']:3d} {tn:3d}"
+        )
+
+        k_b0_preds[k] = h_preds
+        k_b0_thrs[k] = thrs
+        k_anchor_counts[k] = counts
+        k_chosen[k] = chosen_list
+        if k == 10:
+            k10_hold_scores = h_scores
+
+    # Per-label anchor counts and LOO thresholds side by side for k=5 and k=10
+    print("\nPer-label actual anchor counts and LOO tuning thresholds (bonus=0.00):")
+    print(f"{'label':28s} {'avail':>5s} {'k=5 n':>6s} {'k=10 n':>6s} | {'k=5 thr':>8s} {'k=10 thr':>9s} {'diff':>7s}")
+    print("-" * 78)
+    for i, label in enumerate(LABELS):
+        avail = int(truth[i, d_tune_idx].sum())
+        t5 = float(k_b0_thrs[5][i])
+        t10 = float(k_b0_thrs[10][i])
+        print(
+            f"{label:28s} {avail:5d} {k_anchor_counts[5][i]:6d} {k_anchor_counts[10][i]:6d} | "
+            f"{t5:8.3f} {t10:9.3f} {t10 - t5:+7.3f}"
+        )
+
+    for k in (5, 10):
+        print(f"\nPer-label holdout metrics at k={k}, bonus=0.00 (sender-disjoint holdout):")
+        print(f"{'label':28s} {'P':>6s} {'R':>6s} {'F1':>6s} {'TP':>4s} {'FP':>4s} {'FN':>4s}")
+        print("-" * 63)
+        for i, label in enumerate(LABELS):
+            m = micro_metrics(k_b0_preds[k][i : i + 1], d_hold_truth[i : i + 1])
+            print(
+                f"{label:28s} {m['p']:6.3f} {m['r']:6.3f} {m['f1']:6.3f}"
+                f" {m['tp']:4d} {m['fp']:4d} {m['fn']:4d}"
+            )
+
+    # Appointments anchor inspection (k=5 and k=10) and top 5 FPs at k=10, bonus=0.00
+    appt_idx = LABELS.index("appointments")
+    appt_avail = int(truth[appt_idx, d_tune_idx].sum())
+
+    for k in (5, 10):
+        chosen = k_chosen[k][appt_idx]
+        print(f"\nAppointments anchors chosen at k={k} ({len(chosen)} of {appt_avail} tune positives):")
+        for rank, g_idx in enumerate(chosen, start=1):
+            e = emails[int(g_idx)]
+            snd = " ".join((e.get("sender") or "").split())[:42]
+            subj = " ".join((e.get("subject") or "").split())[:80]
+            print(f"  {rank:2d}. {snd:42s} | {subj}")
+
+    appt_fps: List[Tuple[float, str, str]] = []
+    for h_pos, g_idx in enumerate(d_hold_idx):
+        if (not bool(d_hold_truth[appt_idx, h_pos])) and bool(k_b0_preds[10][appt_idx, h_pos]):
+            e = emails[int(g_idx)]
+            snd = " ".join((e.get("sender") or "").split())[:42]
+            subj = " ".join((e.get("subject") or "").split())[:80]
+            appt_fps.append((float(k10_hold_scores[appt_idx, h_pos]), snd, subj))
+    appt_fps.sort(key=lambda x: x[0], reverse=True)
+
+    print(
+        f"\nTop 5 appointments FALSE POSITIVES at k=10, bonus=0.00 "
+        f"(total FPs: {len(appt_fps)}, thr={k_b0_thrs[10][appt_idx]:.3f}):"
+    )
+    if not appt_fps:
+        print("  (none)")
+    for rank, (score, snd, subj) in enumerate(appt_fps[:5], start=1):
+        print(f"  {rank}. {score:+.4f} | {snd:42s} | {subj}")
 
 
 def main() -> None:
@@ -598,6 +883,16 @@ def main() -> None:
         truth,
         tune_idx,
         hold_idx,
+    )
+    run_and_print_experiment_d(
+        emails,
+        sender_vecs,
+        subj_vecs,
+        snippet_vecs,
+        cat_sender_sims,
+        cat_subj_sims,
+        cat_snip_sims,
+        truth,
     )
 
     elapsed = time.perf_counter() - t0
