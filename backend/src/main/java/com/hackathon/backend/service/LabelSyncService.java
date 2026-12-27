@@ -253,6 +253,36 @@ public class LabelSyncService {
         return s != null ? s : "";
     }
 
+    /**
+     * Fetch recent Gmail messages into CachedEmail without tagging or creating Gmail labels,
+     * so users always have candidate emails to pick 5-10 seed examples from.
+     */
+    public List<CachedEmail> refreshEmailCache(int max) {
+        try {
+            gmailClient.streamRecentEmails(
+                    max,
+                    "",
+                    msgId -> cachedEmailRepository.findById(msgId)
+                            .map(ce -> new EmailDto(ce.getId(), ce.getSender(), ce.getSubject(), ce.getSnippet(), "",
+                                    ce.getEmailDate() != null ? ce.getEmailDate().toEpochMilli() : 0L,
+                                    Boolean.TRUE.equals(ce.getIsPromotional())))
+                            .orElse(null),
+                    null,
+                    dto -> {
+                        if (!cachedEmailRepository.existsById(dto.id())) {
+                            Instant ts = dto.internalDate() > 0 ? Instant.ofEpochMilli(dto.internalDate()) : parseDate(dto.date());
+                            cachedEmailRepository.save(new CachedEmail(dto.id(), dto.from(), dto.subject(), dto.snippet(), ts, dto.isPromotional()));
+                        }
+                    },
+                    null
+            );
+        } catch (Exception e) {
+            log.warn("Failed to refresh email cache from Gmail: {}", e.getMessage());
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Gmail cache refresh failed: " + e.getMessage(), e);
+        }
+        return cachedEmailRepository.findAll();
+    }
+
     public SyncResultDto syncLabel(Long labelId, int max) {
         return syncLabelWithProgress(labelId, max, 25, null, () -> false);
     }
@@ -267,6 +297,14 @@ public class LabelSyncService {
                                                BooleanSupplier isCancelled) {
         SmartLabel label = smartLabelRepository.findById(labelId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
+
+        // Refuse silent zero-shot fallback tagging: user must pick examples to train first.
+        if (!usesTrainedModel(label.getId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Label '" + label.getName() + "' is untrained. Pick 5-10 example emails to train it before syncing."
+            );
+        }
 
         // Existing stored count for this label
         long existingCount = labeledEmailRepository.countBySmartLabelId(label.getId());

@@ -51,6 +51,23 @@ public class SmartLabelController {
         this.mlClient = mlClient;
     }
 
+    @PostMapping("/refresh-cache")
+    public List<com.hackathon.backend.model.CachedEmail> refreshEmailCache(@RequestParam(defaultValue = "100") int max) {
+        return labelSyncService.refreshEmailCache(max);
+    }
+
+    @PostMapping("/{id}/examples")
+    public SmartLabelDto addExamples(@PathVariable Long id, @RequestBody java.util.Map<String, List<String>> body) {
+        List<String> ids = body != null ? body.get("exampleEmailIds") : null;
+        if (ids == null || ids.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Select at least 1 example email (5-10 recommended)");
+        }
+        labelSyncService.addSeedExamples(id, ids);
+        SmartLabel updated = smartLabelRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + id));
+        return toDto(updated);
+    }
+
     @GetMapping("/cached-emails")
     public List<com.hackathon.backend.model.CachedEmail> getCachedEmails() {
         return cachedEmailRepository.findAll();
