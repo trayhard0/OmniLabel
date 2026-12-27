@@ -28,3 +28,41 @@ export function decodeHtmlEntities(text: string | null | undefined): string {
     });
 }
 
+/**
+ * Format an email timestamp (ISO string or epoch ms) into a clear readable date
+ * that always shows the year so users can immediately spot fresh vs. stale mail.
+ */
+export function formatEmailDate(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "Unknown date";
+  try {
+    const num = Number(value);
+    const d = !isNaN(num) && num > 10000000000 ? new Date(num) : new Date(value);
+    if (isNaN(d.getTime())) return "Unknown date";
+    return d.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+  } catch {
+    return "Unknown date";
+  }
+}
+
+export function formatEmailDateTime(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "Unknown date";
+  try {
+    const num = Number(value);
+    const d = !isNaN(num) && num > 10000000000 ? new Date(num) : new Date(value);
+    if (isNaN(d.getTime())) return "Unknown date";
+    return d.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  } catch {
+    return "Unknown date";
+  }
+}
+

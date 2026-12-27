@@ -408,6 +408,83 @@ public class GmailClient {
     }
 
     /**
+     * Fetches emails LIVE from Gmail specifically for the example picker and search box.
+     * - Always queries Gmail messages.list live (never returns stale cache IDs on its own).
+     * - When query is non-blank, passes q directly to Gmail list WITHOUT mixing in fallback inbox mail.
+     * - Returns emails sorted newest first by internalDate descending.
+     */
+    public List<EmailDto> fetchPickerEmails(int max, String query, java.util.function.Function<String, EmailDto> cacheLookup) throws Exception {
+        try {
+            return doFetchPickerEmails(max, query, cacheLookup);
+        } catch (TokenResponseException e) {
+            log.error("Google OAuth token expired or invalid: {}", e.getMessage());
+            invalidateSession();
+            throw new IllegalStateException("Gmail authorization expired. Please restart the backend and re-authorize in your browser.", e);
+        } catch (Exception e) {
+            if (e.getMessage() != null && e.getMessage().contains("invalid_grant")) {
+                invalidateSession();
+                throw new IllegalStateException("Gmail authorization expired. Please restart the backend and re-authorize in your browser.", e);
+            }
+            throw e;
+        }
+    }
+
+    private List<EmailDto> doFetchPickerEmails(int max, String query, java.util.function.Function<String, EmailDto> cacheLookup) throws Exception {
+        int limit = Math.max(1, Math.min(max, 100));
+        String trimmedQuery = query != null ? query.trim() : "";
+
+        List<Message> messages = new ArrayList<>();
+        Set<String> seenIds = new HashSet<>();
+        String pageToken = null;
+        Gmail client = getGmail();
+
+        do {
+            long pageSize = Math.min((long) limit - messages.size(), 100L);
+            paceRequest();
+            var req = client.users().messages().list("me").setMaxResults(pageSize);
+            if (!trimmedQuery.isEmpty()) {
+                req.setQ(trimmedQuery);
+            }
+            if (pageToken != null) {
+                req.setPageToken(pageToken);
+            }
+            ListMessagesResponse response = req.execute();
+            if (response.getMessages() != null) {
+                for (Message m : response.getMessages()) {
+                    if (m.getId() != null && seenIds.add(m.getId())) {
+                        messages.add(m);
+                        if (messages.size() >= limit) break;
+                    }
+                }
+            }
+            pageToken = response.getNextPageToken();
+        } while (messages.size() < limit && pageToken != null);
+
+        if (messages.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<EmailDto> results = Collections.synchronizedList(new ArrayList<>(messages.size()));
+        List<java.util.concurrent.CompletableFuture<Void>> futures = messages.stream()
+                .map(msg -> java.util.concurrent.CompletableFuture.runAsync(() -> {
+                    EmailDto dto = fetchSingleEmail(client, msg, cacheLookup);
+                    if (dto != null) {
+                        results.add(dto);
+                    }
+                }, FETCH_POOL))
+                .toList();
+        for (var f : futures) {
+            try {
+                f.join();
+            } catch (Exception ignored) {}
+        }
+
+        List<EmailDto> sorted = new ArrayList<>(results);
+        sorted.sort((a, b) -> Long.compare(b.internalDate(), a.internalDate()));
+        return sorted;
+    }
+
+    /**
      * Ensures a label exists in Gmail, creating it if needed. Returns its Gmail Label ID.
      */
     public String ensureLabelExists(String labelName) throws Exception {

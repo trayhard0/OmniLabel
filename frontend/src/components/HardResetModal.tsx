@@ -30,100 +30,72 @@ export function HardResetModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs animate-in fade-in duration-150">
-      <div className="relative w-full max-w-md bg-[#18181b] border border-[#27272a] rounded-xl shadow-2xl p-6 text-[#f4f4f5]">
-        {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-[#27272a]">
-          <div className="flex items-center gap-2.5">
-            <div className="p-1.5 rounded-md bg-red-500/10 text-red-400 border border-red-500/20">
-              <ResetIcon className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-white">Full System Hard Reset</h2>
-              <p className="text-[11px] text-[#71717a]">Wipes cache, databases & restores 4 defaults</p>
-            </div>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
+      <div className="relative w-full max-w-md bg-white border border-gray-300 rounded-md shadow-lg p-6 text-gray-900">
+        <div className="flex items-center justify-between pb-3 border-b border-gray-200">
+          <div>
+            <h2 className="text-base font-bold text-gray-900">Hard Reset</h2>
+            <p className="text-xs text-gray-600">Wipes cache, databases &amp; restores 4 defaults</p>
           </div>
           <button
             onClick={onClose}
             disabled={isSubmitting}
-            className="p-1 text-[#71717a] hover:text-white rounded transition-colors"
+            className="p-1 text-gray-500 hover:text-gray-900 rounded"
           >
             <CloseIcon className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Body Description */}
         <div className="mt-4 space-y-3 text-xs">
-          <p className="text-[#a1a1aa] leading-relaxed">
-            This will perform a comprehensive hard reset across the entire application:
+          <p className="text-gray-700 leading-relaxed">
+            This performs a full reset across OmniLabel:
           </p>
 
-          <div className="space-y-1.5 p-3 rounded-lg bg-[#121214] border border-[#27272a] text-[11px] text-[#a1a1aa]">
-            <div className="flex items-center gap-2 text-white">
-              <span>🧹</span> <span>Clears all database records & global email cache table</span>
-            </div>
-            <div className="flex items-center gap-2 text-white">
-              <span>⚡</span> <span>Resets all classification records & evaluation history</span>
-            </div>
-            <div className="flex items-center gap-2 text-white">
-              <span>🏷️</span> <span>Deletes all tracked category labels from Gmail itself</span>
-            </div>
-            <div className="flex items-center gap-2 text-white">
-              <span>🔄</span> <span>Restores the 4 canonical presets to default settings</span>
-            </div>
-          </div>
+          <ul className="list-disc pl-5 space-y-1 p-3 rounded bg-gray-50 border border-gray-200 text-gray-800">
+            <li>Clears database records and local email cache</li>
+            <li>Resets trained models and feedback history</li>
+            <li>Deletes tracked OmniLabel labels from Gmail</li>
+            <li>Restores the 4 default labels</li>
+          </ul>
 
-          <div className="grid grid-cols-2 gap-2 p-2.5 rounded-lg bg-[#121214] border border-[#27272a] text-[#e4e4e7]">
-            <div className="flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
-              <span>Job Applications</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
-              <span>Orders & Tracking</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
-              <span>Appointments</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
-              <span>School & Courses</span>
-            </div>
+          <div className="grid grid-cols-2 gap-2 p-2.5 rounded bg-gray-50 border border-gray-200 text-gray-800 font-medium">
+            <div>Job Applications</div>
+            <div>Orders &amp; Tracking</div>
+            <div>Appointments</div>
+            <div>School &amp; Courses</div>
           </div>
 
           {customLabelsCount > 0 && (
-            <div className="p-2.5 rounded-md bg-red-500/10 border border-red-500/20 text-red-300 text-[11px]">
-              ⚠️ <span className="font-semibold">{customLabelsCount} custom category</span> will be completely deleted from the database and Gmail.
+            <div className="p-2.5 rounded bg-red-50 border border-red-200 text-red-800">
+              <span className="font-semibold">{customLabelsCount} custom label{customLabelsCount === 1 ? "" : "s"}</span>{" "}
+              will be deleted from the database and Gmail.
             </div>
           )}
 
-          {/* Option: Clear All Synced Emails */}
-          <label className="flex items-start gap-2.5 p-3 rounded-lg bg-[#141416] border border-[#27272a] cursor-pointer hover:border-[#3f3f46] transition-colors">
+          <label className="flex items-start gap-2.5 p-3 rounded bg-white border border-gray-300 cursor-pointer hover:bg-gray-50">
             <input
               type="checkbox"
               checked={clearEmails}
               onChange={(e) => setClearEmails(e.target.checked)}
-              className="mt-0.5 rounded bg-[#1c1c1f] border-[#27272a] text-red-500 focus:ring-0"
+              className="mt-0.5 accent-red-700"
             />
-            <div className="text-[11px]">
-              <span className="font-medium text-white block">
-                Clear all synced emails & wipe cache DB
+            <div>
+              <span className="font-semibold text-gray-900 block">
+                Clear all labeled email records &amp; cache
               </span>
-              <span className="text-[#71717a]">
-                Deletes tracked labels from Gmail, wipes local cache & databases.
+              <span className="text-gray-600">
+                Deletes tracked labels from Gmail and wipes local cache.
               </span>
             </div>
           </label>
         </div>
 
-        {/* Footer Actions */}
-        <div className="mt-6 pt-4 border-t border-[#27272a] flex items-center justify-end gap-2.5">
+        <div className="mt-5 pt-4 border-t border-gray-200 flex items-center justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
             disabled={isSubmitting}
-            className="px-3 py-1.5 text-xs text-[#a1a1aa] hover:text-white rounded-md transition-colors"
+            className="px-3 py-1.5 text-xs font-medium text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded"
           >
             Cancel
           </button>
@@ -131,14 +103,13 @@ export function HardResetModal({
             type="button"
             onClick={handleReset}
             disabled={isSubmitting}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-500 rounded-md transition-colors disabled:opacity-50 shadow-xs"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-red-700 hover:bg-red-800 rounded disabled:opacity-50"
           >
             <ResetIcon className={`w-3.5 h-3.5 ${isSubmitting ? "animate-spin" : ""}`} />
-            <span>{isSubmitting ? "Resetting..." : "Hard Reset Tracking"}</span>
+            <span>{isSubmitting ? "Resetting..." : "Hard Reset"}</span>
           </button>
         </div>
       </div>
     </div>
   );
 }
-

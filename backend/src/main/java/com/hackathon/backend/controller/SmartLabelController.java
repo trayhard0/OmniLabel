@@ -68,9 +68,18 @@ public class SmartLabelController {
         return toDto(updated);
     }
 
+    @GetMapping("/picker-emails")
+    public LabelSyncService.PickerEmailsResponse getPickerEmails(
+            @RequestParam(defaultValue = "") String q,
+            @RequestParam(defaultValue = "50") int max) {
+        return labelSyncService.fetchPickerEmails(q, max);
+    }
+
     @GetMapping("/cached-emails")
     public List<com.hackathon.backend.model.CachedEmail> getCachedEmails() {
-        return cachedEmailRepository.findAll();
+        return cachedEmailRepository.findAll(
+                org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "emailDate")
+        );
     }
 
     @GetMapping

@@ -1,4 +1,4 @@
-import type { SmartLabel, LabeledEmail, CachedEmail, TrainingStats, SyncResult, ReconcileResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
+import type { SmartLabel, LabeledEmail, CachedEmail, PickerEmailsResponse, TrainingStats, SyncResult, ReconcileResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
 
 const BASE_URL = "/api/labels";
 
@@ -79,6 +79,23 @@ export async function untagEmail(labelId: number, messageId: string): Promise<vo
 export async function confirmEmail(labelId: number, messageId: string): Promise<LabeledEmail> {
   const r = await fetch(`${BASE_URL}/${labelId}/emails/${messageId}/confirm`, { method: "POST" });
   if (!r.ok) throw new Error(`Failed to confirm email: ${r.status}`);
+  return r.json();
+}
+
+export async function fetchPickerEmails(q = "", max = 50): Promise<PickerEmailsResponse> {
+  const params = new URLSearchParams();
+  if (q.trim()) params.set("q", q.trim());
+  params.set("max", String(max));
+  const r = await fetch(`${BASE_URL}/picker-emails?${params.toString()}`);
+  if (!r.ok) {
+    let msg = `Failed to load Gmail emails: ${r.status}`;
+    try {
+      const err = await r.json();
+      if (err.message) msg = err.message;
+      else if (err.error) msg = err.error;
+    } catch {}
+    throw new Error(msg);
+  }
   return r.json();
 }
 
@@ -166,7 +183,7 @@ export async function clearLabel(labelId: number): Promise<void> {
 
 export async function reconcileLabel(labelId: number): Promise<ReconcileResult> {
   const r = await fetch(`${BASE_URL}/${labelId}/reconcile`, { method: "POST" });
-  if (!r.ok) throw new Error(`Failed to reconcile with Gmail: ${r.status}`);
+  if (!r.ok) throw new Error(`Failed to sync with Gmail: ${r.status}`);
   return r.json();
 }
 

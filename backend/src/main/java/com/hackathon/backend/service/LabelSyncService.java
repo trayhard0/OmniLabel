@@ -253,6 +253,95 @@ public class LabelSyncService {
         return s != null ? s : "";
     }
 
+    public record PickerEmailsResponse(
+            List<CachedEmail> emails,
+            String source,
+            String query,
+            int count,
+            String warning
+    ) {}
+
+    /**
+     * Fetch emails live from Gmail for the Pick Examples modal and search box.
+     * - Empty query -> most recent Gmail messages, sorted newest first.
+     * - Non-empty query -> exact Gmail search (passes q to Gmail messages.list), sorted newest first.
+     * - Newly fetched messages are persisted in CachedEmail so they can be used as seed examples.
+     * - Cache is used ONLY as a fallback if Gmail fails, labeled explicitly with source="cache-fallback".
+     */
+    public PickerEmailsResponse fetchPickerEmails(String query, int max) {
+        int limit = Math.max(1, Math.min(max, 100));
+        String trimmedQuery = query != null ? query.trim() : "";
+
+        try {
+            List<EmailDto> live = gmailClient.fetchPickerEmails(
+                    limit,
+                    trimmedQuery,
+                    msgId -> cachedEmailRepository.findById(msgId)
+                            .filter(ce -> ce.getEmailDate() != null)
+                            .map(ce -> new EmailDto(
+                                    ce.getId(),
+                                    ce.getSender(),
+                                    ce.getSubject(),
+                                    ce.getSnippet(),
+                                    "",
+                                    ce.getEmailDate().toEpochMilli(),
+                                    Boolean.TRUE.equals(ce.getIsPromotional())
+                            ))
+                            .orElse(null)
+            );
+
+            List<CachedEmail> out = new ArrayList<>(live.size());
+            for (EmailDto dto : live) {
+                Instant ts = dto.internalDate() > 0 ? Instant.ofEpochMilli(dto.internalDate()) : parseDate(dto.date());
+                CachedEmail ce = cachedEmailRepository.findById(dto.id()).orElse(null);
+                if (ce == null) {
+                    ce = new CachedEmail(dto.id(), dto.from(), dto.subject(), dto.snippet(), ts, dto.isPromotional());
+                    ce = cachedEmailRepository.save(ce);
+                } else if (ce.getEmailDate() == null) {
+                    ce.setEmailDate(ts);
+                    ce = cachedEmailRepository.save(ce);
+                }
+                out.add(ce);
+            }
+            out.sort(Comparator.comparing(CachedEmail::getEmailDate, Comparator.nullsLast(Comparator.reverseOrder())));
+            return new PickerEmailsResponse(out, "gmail-live", trimmedQuery, out.size(), null);
+        } catch (Exception e) {
+            log.warn("Live Gmail picker fetch failed (q='{}'), falling back to cache: {}", trimmedQuery, e.getMessage());
+            List<CachedEmail> fallback = new ArrayList<>(cachedEmailRepository.findAll());
+            fallback.sort(Comparator.comparing(CachedEmail::getEmailDate, Comparator.nullsLast(Comparator.reverseOrder())));
+            if (!trimmedQuery.isEmpty()) {
+                List<String> terms = Arrays.stream(trimmedQuery.toLowerCase(Locale.ROOT).split("\\s+"))
+                        .filter(t -> !t.isBlank())
+                        .toList();
+                fallback = fallback.stream().filter(ce -> matchesFallbackTerms(ce, terms)).collect(Collectors.toCollection(ArrayList::new));
+            }
+            if (fallback.size() > limit) {
+                fallback = new ArrayList<>(fallback.subList(0, limit));
+            }
+            String reason = e.getMessage() != null && !e.getMessage().isBlank() ? e.getMessage() : "unknown error";
+            String warning = "Gmail unavailable (" + reason + "). Showing cached fallback only; results may be stale or incomplete.";
+            return new PickerEmailsResponse(fallback, "cache-fallback", trimmedQuery, fallback.size(), warning);
+        }
+    }
+
+    private static boolean matchesFallbackTerms(CachedEmail ce, List<String> terms) {
+        String sender = safe(ce.getSender()).toLowerCase(Locale.ROOT);
+        String subject = safe(ce.getSubject()).toLowerCase(Locale.ROOT);
+        String snippet = safe(ce.getSnippet()).toLowerCase(Locale.ROOT);
+        String all = sender + " " + subject + " " + snippet;
+        for (String term : terms) {
+            String cleaned = term.replace("\"", "");
+            if (cleaned.startsWith("from:")) {
+                if (!sender.contains(cleaned.substring(5))) return false;
+            } else if (cleaned.startsWith("subject:")) {
+                if (!subject.contains(cleaned.substring(8))) return false;
+            } else if (!all.contains(cleaned)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Fetch recent Gmail messages into CachedEmail without tagging or creating Gmail labels,
      * so users always have candidate emails to pick 5-10 seed examples from.
@@ -263,8 +352,9 @@ public class LabelSyncService {
                     max,
                     "",
                     msgId -> cachedEmailRepository.findById(msgId)
+                            .filter(ce -> ce.getEmailDate() != null)
                             .map(ce -> new EmailDto(ce.getId(), ce.getSender(), ce.getSubject(), ce.getSnippet(), "",
-                                    ce.getEmailDate() != null ? ce.getEmailDate().toEpochMilli() : 0L,
+                                    ce.getEmailDate().toEpochMilli(),
                                     Boolean.TRUE.equals(ce.getIsPromotional())))
                             .orElse(null),
                     null,
@@ -280,7 +370,9 @@ public class LabelSyncService {
             log.warn("Failed to refresh email cache from Gmail: {}", e.getMessage());
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Gmail cache refresh failed: " + e.getMessage(), e);
         }
-        return cachedEmailRepository.findAll();
+        List<CachedEmail> all = new ArrayList<>(cachedEmailRepository.findAll());
+        all.sort(Comparator.comparing(CachedEmail::getEmailDate, Comparator.nullsLast(Comparator.reverseOrder())));
+        return all;
     }
 
     public SyncResultDto syncLabel(Long labelId, int max) {

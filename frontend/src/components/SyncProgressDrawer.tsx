@@ -28,76 +28,73 @@ export function SyncProgressDrawer({ progress, onStop, labelName }: SyncProgress
     progress.score > 0;
 
   return (
-    <div className="w-96 bg-[#18181b] border border-[#2e2e33] rounded-xl shadow-2xl p-4 text-[#f4f4f5] pointer-events-auto animate-in fade-in slide-in-from-bottom-4 duration-200">
-      {/* Header */}
-      <div className="flex items-center justify-between pb-3 border-b border-[#27272a]">
-        <div className="flex items-center gap-2">
+    <div className="w-96 max-w-[calc(100vw-2rem)] bg-white border border-gray-300 rounded-md shadow-md p-4 text-gray-900 pointer-events-auto">
+      <div className="flex items-center justify-between pb-2.5 border-b border-gray-200">
+        <div className="flex items-center gap-2 min-w-0">
           {isComplete ? (
-            <CheckIcon className="w-4 h-4 text-emerald-400" />
+            <CheckIcon className="w-4 h-4 text-emerald-700 shrink-0" />
           ) : (
-            <RefreshIcon className="w-4 h-4 text-indigo-400 animate-spin" />
+            <RefreshIcon className="w-4 h-4 text-[#1b2a4a] animate-spin shrink-0" />
           )}
-          <span className="text-xs font-semibold text-white">
-            {isComplete ? `Sync Complete: "${labelName}"` : `Scanning for "${labelName}"`}
+          <span className="text-xs font-bold text-gray-900 truncate">
+            {isComplete ? `Done: "${labelName}"` : `Adding emails to "${labelName}"`}
           </span>
         </div>
         {!isComplete && (
           <button
             onClick={onStop}
-            className="text-xs text-[#71717a] hover:text-white px-2 py-0.5 rounded bg-[#27272a] hover:bg-[#3f3f46] transition-colors"
+            className="text-xs text-gray-700 hover:text-gray-900 px-2 py-0.5 rounded bg-white hover:bg-gray-100 border border-gray-300 shrink-0"
           >
             Stop
           </button>
         )}
       </div>
 
-      {/* Main Counter & Bar */}
       <div className="mt-3">
         <div className="flex items-center justify-between text-xs mb-1.5">
-          <span className="text-[#a1a1aa]">
-            Scanned: <span className="text-white font-mono font-semibold">{progress.evaluated}</span> / {targetCandidates} emails
+          <span className="text-gray-600">
+            Scanned: <span className="text-gray-900 font-mono font-semibold">{progress.evaluated}</span> / {targetCandidates}
           </span>
-          <span className="text-[#71717a] font-mono">
-            <span className="text-emerald-400 font-semibold">{progress.matched}</span> matched
+          <span className="text-gray-600 font-mono">
+            <span className="text-emerald-800 font-semibold">{progress.matched}</span> matched
           </span>
         </div>
 
-        <div className="w-full h-2 bg-[#27272a] rounded-full overflow-hidden">
+        <div className="w-full h-2 bg-gray-200 border border-gray-300 rounded-sm overflow-hidden">
           <div
-            className="h-full bg-indigo-500 rounded-full transition-all duration-300"
+            className="h-full bg-[#1b2a4a]"
             style={{ width: `${pct}%` }}
           />
         </div>
       </div>
 
-      {/* Live Email Inspector */}
       {progress.currentSubject && (
-        <div className="mt-3 p-2.5 rounded-lg bg-[#121214] border border-[#27272a] text-xs">
-          <div className="flex items-center justify-between mb-1">
-            <span className="text-[11px] text-[#71717a] truncate max-w-[200px]">
+        <div className="mt-3 p-2.5 rounded bg-gray-50 border border-gray-200 text-xs">
+          <div className="flex items-center justify-between mb-1 gap-2">
+            <span className="text-[11px] text-gray-600 truncate">
               {decodeHtmlEntities(progress.currentSender) || "Evaluating email..."}
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 shrink-0">
               {showScore && (
-                <span className="text-[10px] px-1.5 py-0.2 rounded font-mono text-zinc-300 bg-zinc-800/80 border border-zinc-700">
+                <span className="text-[10px] px-1.5 rounded font-mono text-gray-800 bg-white border border-gray-300">
                   {progress.score.toFixed(3)}
                 </span>
               )}
               <span
-                className={`text-[10px] px-1.5 py-0.2 rounded font-mono ${
+                className={`text-[10px] px-1.5 rounded font-mono border ${
                   progress.source === "already-labeled" || progress.source === "cached"
-                    ? "bg-indigo-500/20 text-indigo-300 font-medium"
+                    ? "bg-gray-100 text-gray-700 border-gray-300"
                     : progress.source === "network"
-                    ? "bg-amber-500/20 text-amber-300 font-medium animate-pulse"
+                    ? "bg-amber-50 text-amber-900 border-amber-300"
                     : progress.isMatch
-                    ? "bg-emerald-500/20 text-emerald-400 font-bold"
-                    : "bg-zinc-800 text-[#71717a]"
+                    ? "bg-emerald-50 text-emerald-800 border-emerald-200 font-semibold"
+                    : "bg-white text-gray-600 border-gray-300"
                 }`}
               >
                 {progress.source === "already-labeled" || progress.source === "cached"
-                  ? "SYNCED"
+                  ? "CACHED"
                   : progress.source === "network"
-                  ? "FETCHING..."
+                  ? "FETCHING"
                   : progress.source === "ignored"
                   ? "IGNORED"
                   : progress.isMatch
@@ -106,16 +103,16 @@ export function SyncProgressDrawer({ progress, onStop, labelName }: SyncProgress
               </span>
             </div>
           </div>
-          <p className="text-xs text-[#e4e4e7] truncate font-medium">
+          <p className="text-xs text-gray-900 truncate font-medium">
             {decodeHtmlEntities(progress.currentSubject)}
           </p>
         </div>
       )}
 
       {Boolean(progress.fallbackCount && progress.fallbackCount > 0) && (
-        <div className="mt-2 text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/20 px-2 py-1 rounded flex items-center justify-between gap-1">
-          <span>Query yielded {progress.queryMatchCount} emails</span>
-          <span className="font-mono text-amber-200">+{progress.fallbackCount} recent fallback</span>
+        <div className="mt-2 text-[10px] text-amber-900 bg-amber-50 border border-amber-300 px-2 py-1 rounded flex items-center justify-between gap-1">
+          <span>Query: {progress.queryMatchCount}</span>
+          <span className="font-mono">+{progress.fallbackCount} recent fallback</span>
         </div>
       )}
     </div>

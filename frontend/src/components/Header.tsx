@@ -9,7 +9,7 @@ interface HeaderProps {
   onOpenCreateModal: () => void;
   onOpenHardResetModal: () => void;
   onDeleteLabel: (label: SmartLabel) => void;
-  onSync: (maxCandidates?: number) => void;
+  onAddEmails: (maxCandidates?: number) => void;
   isSyncing: boolean;
 }
 
@@ -20,57 +20,57 @@ export function Header({
   onOpenCreateModal,
   onOpenHardResetModal,
   onDeleteLabel,
-  onSync,
+  onAddEmails,
   isSyncing,
 }: HeaderProps) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
 
-  const activeLabel = labels.find((l) => l.id === activeLabelId);
-
   return (
-    <header className="sticky top-0 z-40 bg-[#121214]/90 backdrop-blur-md border-b border-[#27272a] w-full">
-      <div className="w-full px-4 sm:px-6 lg:px-8 flex items-center justify-between h-14">
+    <header className="sticky top-0 z-40 bg-white border-b border-gray-300 w-full">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 flex items-center justify-between h-14 gap-3">
         {/* Brand & Tabs */}
-        <div className="flex items-center gap-6 min-w-0 flex-1 mr-4">
+        <div className="flex items-center gap-5 min-w-0 flex-1">
           <div className="flex items-center gap-2 shrink-0">
-            <div className="w-5 h-5 rounded bg-indigo-600 flex items-center justify-center text-white font-bold text-xs shadow-sm">
+            <div className="w-6 h-6 rounded bg-[#1b2a4a] flex items-center justify-center text-white font-bold text-xs">
               O
             </div>
-            <span className="font-semibold text-sm tracking-tight text-white hidden sm:inline">
+            <span className="font-bold text-sm text-gray-900 hidden sm:inline">
               OmniLabel
             </span>
           </div>
 
-          {/* Smart Labels Tabs */}
-          <nav className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1">
+          {/* Label Tabs */}
+          <nav className="flex items-center gap-1 overflow-x-auto no-scrollbar py-1">
             {labels.map((l) => {
               const isActive = l.id === activeLabelId;
               return (
                 <div
                   key={l.id}
-                  className={`group relative flex items-center rounded-md transition-all whitespace-nowrap shrink-0 ${
+                  className={`group flex items-center rounded border whitespace-nowrap shrink-0 ${
                     isActive
-                      ? "bg-[#27272a] text-white shadow-xs"
-                      : "text-[#a1a1aa] hover:text-[#e4e4e7] hover:bg-[#1c1c1f]"
+                      ? "bg-[#1b2a4a] text-white border-[#1b2a4a]"
+                      : "bg-white text-gray-700 border-transparent hover:bg-gray-100 hover:text-gray-900"
                   }`}
                 >
                   <button
                     onClick={() => onSelectLabel(l.id)}
-                    className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium"
+                    className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium"
                   >
                     {!l.usesTrainedModel && (
                       <span
-                        className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
-                        title="Needs examples before syncing"
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          isActive ? "bg-amber-300" : "bg-amber-500"
+                        }`}
+                        title="Needs examples before adding emails"
                       />
                     )}
                     <span>{l.name}</span>
                     {l.emailCount > 0 && (
                       <span
-                        className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                        className={`px-1.5 rounded text-[10px] font-mono ${
                           isActive
-                            ? "bg-[#3f3f46] text-white"
-                            : "bg-[#202024] text-[#71717a]"
+                            ? "bg-white/20 text-white"
+                            : "bg-gray-200 text-gray-700"
                         }`}
                       >
                         {l.emailCount}
@@ -78,14 +78,17 @@ export function Header({
                     )}
                   </button>
 
-                  {/* Remove tracking button on tab hover */}
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
                       onDeleteLabel(l);
                     }}
-                    title={`Remove tracking for "${l.name}"`}
-                    className="opacity-0 group-hover:opacity-100 pr-2 pl-0.5 py-1 text-[#71717a] hover:text-red-400 transition-opacity"
+                    title={`Stop tracking "${l.name}"`}
+                    className={`opacity-0 group-hover:opacity-100 pr-1.5 py-1 ${
+                      isActive
+                        ? "text-white/70 hover:text-white"
+                        : "text-gray-400 hover:text-red-700"
+                    }`}
                   >
                     <CloseIcon className="w-3 h-3" />
                   </button>
@@ -95,8 +98,8 @@ export function Header({
 
             <button
               onClick={onOpenCreateModal}
-              title="Add New Smart Label"
-              className="flex items-center gap-1 px-2.5 py-1.5 text-xs text-[#71717a] hover:text-white hover:bg-[#1c1c1f] rounded-md transition-colors shrink-0 whitespace-nowrap"
+              title="Create a new label"
+              className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-gray-700 hover:text-gray-900 hover:bg-gray-100 border border-gray-300 rounded shrink-0 whitespace-nowrap ml-1"
             >
               <PlusIcon className="w-3.5 h-3.5" />
               <span>New</span>
@@ -104,81 +107,75 @@ export function Header({
 
             <button
               onClick={onOpenHardResetModal}
-              title="Hard Reset: Bring tracking back to the original 4 default categories"
-              className="flex items-center gap-1 px-2.5 py-1.5 text-xs text-[#71717a] hover:text-red-400 hover:bg-red-500/10 rounded-md transition-colors shrink-0 whitespace-nowrap"
+              title="Hard Reset: restore the original 4 default labels"
+              className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-gray-600 hover:text-red-700 hover:bg-red-50 border border-transparent hover:border-red-200 rounded shrink-0 whitespace-nowrap"
             >
               <ResetIcon className="w-3.5 h-3.5" />
-              <span>Hard Reset</span>
+              <span>Reset</span>
             </button>
           </nav>
         </div>
 
-        {/* Global Actions: Split Sync Button */}
-        <div className="flex items-center gap-3 shrink-0">
-          {/* Split Sync Button with Deep Sync */}
-          <div className="relative inline-flex items-center">
-            <div className="inline-flex rounded-md shadow-xs">
-              <button
-                onClick={() => onSync(100)}
-                disabled={isSyncing}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-l-md transition-colors disabled:opacity-50 whitespace-nowrap"
-              >
-                <RefreshIcon className={`w-3.5 h-3.5 ${isSyncing ? "animate-spin" : ""}`} />
-                <span>{isSyncing ? "Scanning..." : "Sync Gmail"}</span>
-              </button>
-              <button
-                onClick={() => setIsMenuOpen(!isMenuOpen)}
-                disabled={isSyncing}
-                title="Sync Options (Quick or Deep Sync)"
-                className="px-2 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 border-l border-indigo-700/60 rounded-r-md transition-colors disabled:opacity-50"
-              >
-                ▾
-              </button>
-            </div>
-
-            {/* Sync Dropdown Menu - anchored directly to the split button */}
-            {isMenuOpen && (
-              <>
-                {/* Backdrop to close dropdown on click outside */}
-                <div
-                  className="fixed inset-0 z-40"
-                  onClick={() => setIsMenuOpen(false)}
-                />
-                <div className="absolute right-0 top-full mt-1.5 w-60 bg-[#18181b] border border-[#27272a] rounded-lg shadow-xl p-1 z-50 text-xs text-[#e4e4e7] animate-in fade-in slide-in-from-top-1 duration-150">
-                  <button
-                    onClick={() => {
-                      setIsMenuOpen(false);
-                      onSync(100);
-                    }}
-                    className="w-full text-left px-3 py-2 rounded-md hover:bg-[#27272a] transition-colors flex flex-col gap-0.5"
-                  >
-                    <div className="font-semibold text-white flex items-center justify-between">
-                      <span>Quick Sync</span>
-                      <span className="text-[10px] font-mono text-[#a1a1aa]">100 emails</span>
-                    </div>
-                    <span className="text-[11px] text-[#71717a]">Recent emails (~3-5 sec)</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      setIsMenuOpen(false);
-                      onSync(500);
-                    }}
-                    className="w-full text-left px-3 py-2 rounded-md hover:bg-[#27272a] transition-colors flex flex-col gap-0.5"
-                  >
-                    <div className="font-semibold text-white flex items-center justify-between">
-                      <span>Extended Deep Sync</span>
-                      <span className="text-[10px] font-mono text-indigo-400 font-bold">500 emails</span>
-                    </div>
-                    <span className="text-[11px] text-[#71717a]">Deep archive history (~12 sec)</span>
-                  </button>
-                </div>
-              </>
-            )}
+        {/* Add emails split button */}
+        <div className="relative inline-flex items-center shrink-0">
+          <div className="inline-flex rounded">
+            <button
+              onClick={() => onAddEmails(100)}
+              disabled={isSyncing}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded-l disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshIcon className={`w-3.5 h-3.5 ${isSyncing ? "animate-spin" : ""}`} />
+              <span>{isSyncing ? "Scanning..." : "Add emails"}</span>
+            </button>
+            <button
+              onClick={() => setIsMenuOpen(!isMenuOpen)}
+              disabled={isSyncing}
+              title="Add emails options (100 or 500)"
+              className="px-2 py-1.5 text-xs font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] border-l border-white/25 rounded-r disabled:opacity-50"
+            >
+              ▾
+            </button>
           </div>
+
+          {isMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setIsMenuOpen(false)}
+              />
+              <div className="absolute right-0 top-full mt-1 w-56 bg-white border border-gray-300 rounded shadow-md p-1 z-50 text-xs text-gray-900">
+                <button
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    onAddEmails(100);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded hover:bg-gray-100 flex flex-col gap-0.5"
+                >
+                  <div className="font-semibold text-gray-900 flex items-center justify-between">
+                    <span>Recent scan</span>
+                    <span className="text-[10px] font-mono text-gray-600">100 emails</span>
+                  </div>
+                  <span className="text-[11px] text-gray-500">Quick check (~3–5 sec)</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    onAddEmails(500);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded hover:bg-gray-100 flex flex-col gap-0.5"
+                >
+                  <div className="font-semibold text-gray-900 flex items-center justify-between">
+                    <span>Deeper scan</span>
+                    <span className="text-[10px] font-mono text-gray-700 font-semibold">500 emails</span>
+                  </div>
+                  <span className="text-[11px] text-gray-500">More past emails (~12 sec)</span>
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </div>
     </header>
   );
 }
-

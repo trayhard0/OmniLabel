@@ -27,6 +27,14 @@ export type CachedEmail = {
   isPromotional?: boolean;
 };
 
+export type PickerEmailsResponse = {
+  emails: CachedEmail[];
+  source: "gmail-live" | "cache-fallback";
+  query: string;
+  count: number;
+  warning?: string | null;
+};
+
 export type LabeledEmail = {
   id: string;
   smartLabelId: number;
