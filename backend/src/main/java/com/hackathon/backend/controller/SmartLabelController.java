@@ -331,6 +331,11 @@ public class SmartLabelController {
         return emitter;
     }
 
+    @PostMapping("/{id}/reconcile")
+    public LabelSyncService.ReconcileResult reconcileLabel(@PathVariable Long id) {
+        return labelSyncService.reconcileLabelFromGmail(id);
+    }
+
     @PostMapping("/{id}/clear")
     public int clearEmails(@PathVariable Long id) {
         return labelSyncService.clearEmails(id);

@@ -61,6 +61,15 @@ export type SyncResult = {
   alreadyStored: number;
 };
 
+export type ReconcileResult = {
+  gmailTotal: number;
+  dbTotal: number;
+  addedFromGmail: number;
+  removedFromDb: number;
+  unlabelsDetected: number;
+  deletedIgnored: number;
+};
+
 export type EmailAuditItem = {
   id: string;
   sender: string;

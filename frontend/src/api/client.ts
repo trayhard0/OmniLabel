@@ -1,4 +1,4 @@
-import type { SmartLabel, LabeledEmail, CachedEmail, TrainingStats, SyncResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
+import type { SmartLabel, LabeledEmail, CachedEmail, TrainingStats, SyncResult, ReconcileResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
 
 const BASE_URL = "/api/labels";
 
@@ -162,6 +162,12 @@ export async function deleteLabel(labelId: number): Promise<void> {
 export async function clearLabel(labelId: number): Promise<void> {
   const r = await fetch(`${BASE_URL}/${labelId}/clear`, { method: "POST" });
   if (!r.ok) throw new Error(`Failed to clear label: ${r.status}`);
+}
+
+export async function reconcileLabel(labelId: number): Promise<ReconcileResult> {
+  const r = await fetch(`${BASE_URL}/${labelId}/reconcile`, { method: "POST" });
+  if (!r.ok) throw new Error(`Failed to reconcile with Gmail: ${r.status}`);
+  return r.json();
 }
 
 export async function hardReset(clearEmails = false): Promise<SmartLabel[]> {

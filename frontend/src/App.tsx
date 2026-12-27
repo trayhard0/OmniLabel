@@ -18,6 +18,7 @@ export default function App() {
   const [emails, setEmails] = useState<LabeledEmail[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isReconciling, setIsReconciling] = useState(false);
   const [syncProgress, setSyncProgress] = useState<SyncProgressEvent | null>(null);
   const [syncingLabelId, setSyncingLabelId] = useState<number | null>(null);
   const [syncingLabelName, setSyncingLabelName] = useState<string>("");
@@ -266,6 +267,26 @@ export default function App() {
     }
   };
 
+  // Reconcile DB with Gmail as source of truth
+  const handleReconcile = async () => {
+    if (!activeLabelId || !activeLabel || isReconciling || isSyncing) return;
+    setIsReconciling(true);
+    try {
+      const res = await api.reconcileLabel(activeLabelId);
+      await loadLabels();
+      await loadEmails(activeLabelId);
+      addToast(
+        `Gmail reconciled: ${res.gmailTotal} in Gmail, ${res.dbTotal} in DB (+${res.addedFromGmail} added, -${res.removedFromDb} removed, ${res.unlabelsDetected} unlabels, ${res.deletedIgnored} deleted ignored).`,
+        "info"
+      );
+    } catch (err: any) {
+      console.error("Reconcile error:", err);
+      addToast("Failed to reconcile with Gmail: " + err.message, "error");
+    } finally {
+      setIsReconciling(false);
+    }
+  };
+
   // Clear all emails for the active label
   const handleClearAll = async () => {
     if (!activeLabelId || !activeLabel) return;
@@ -467,6 +488,14 @@ export default function App() {
 
               {/* Action Buttons */}
               <div className="shrink-0 flex items-center gap-2.5">
+                <button
+                  onClick={handleReconcile}
+                  disabled={isSyncing || isReconciling}
+                  title={`Reconcile "${activeLabel.name}" with Gmail as source of truth`}
+                  className="flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-[#d4d4d8] hover:text-white bg-[#18181b] hover:bg-[#27272a] border border-[#27272a] rounded-full transition-colors disabled:opacity-40"
+                >
+                  <span>{isReconciling ? "Reconciling..." : "Reconcile Gmail"}</span>
+                </button>
                 <button
                   onClick={() => handleDeleteLabel(activeLabel)}
                   disabled={isSyncing}

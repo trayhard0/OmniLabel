@@ -729,6 +729,7 @@ public class LabelSyncService {
         if (emailIds == null || emailIds.isEmpty()) return;
         SmartLabel label = smartLabelRepository.findById(labelId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
+        List<String> addedIds = new ArrayList<>();
         for (String id : emailIds) {
             if (id == null || id.isBlank()) continue;
             if (labeledEmailRepository.existsByIdAndSmartLabelId(id, labelId)) continue;
@@ -746,9 +747,23 @@ public class LabelSyncService {
                 le.setExample(true);
                 le.setUserCorrected(true);
                 labeledEmailRepository.save(le);
+                addedIds.add(ce.getId());
             });
         }
         labeledEmailRepository.flush();
+        // Keep Gmail in sync with newly added seed examples (never archive!)
+        if (!addedIds.isEmpty()) {
+            final String gLabel = label.getGmailLabelName();
+            final List<String> toTag = new ArrayList<>(addedIds);
+            GMAIL_TAGGING_POOL.submit(() -> {
+                try {
+                    gmailClient.ensureLabelExists(gLabel);
+                    gmailClient.batchAddLabel(toTag, gLabel);
+                } catch (Exception e) {
+                    log.warn("Failed to tag seed examples in Gmail for '{}': {}", gLabel, e.getMessage());
+                }
+            });
+        }
         try {
             retrainLabel(labelId);
         } catch (Exception e) {
@@ -762,24 +777,110 @@ public class LabelSyncService {
         log.info("Cleared negative feedback exclusions for label id {}", labelId);
     }
 
+    public record ReconcileResult(
+            int gmailTotal,
+            int dbTotal,
+            int addedFromGmail,
+            int removedFromDb,
+            int unlabelsDetected,
+            int deletedIgnored
+    ) {}
+
+    /**
+     * Two-way reconciliation: Gmail is the source of truth for label membership.
+     * - Emails present in Gmail label but missing from DB -> added to DB (from cache if present).
+     * - Emails in DB but missing from Gmail label:
+     *     * Deleted (404) or TRASH -> removed from DB display only (NO negative signal).
+     *     * Still alive without label -> recorded as IgnoredEmail (user unlabel) and removed from DB.
+     */
+    @Transactional
+    public ReconcileResult reconcileLabelFromGmail(Long labelId) {
+        SmartLabel label = smartLabelRepository.findById(labelId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
+        String gLabel = label.getGmailLabelName();
+        List<String> gmailIdsList = gmailClient.listMessageIdsForLabel(gLabel);
+        Set<String> gmailIds = new HashSet<>(gmailIdsList);
+
+        List<LabeledEmail> dbEmails = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(labelId);
+        Set<String> dbIds = dbEmails.stream().map(LabeledEmail::getId).collect(Collectors.toSet());
+
+        int removedFromDb = 0;
+        int unlabelsDetected = 0;
+        int deletedIgnored = 0;
+        boolean needsRetrain = false;
+
+        for (LabeledEmail le : dbEmails) {
+            if (!gmailIds.contains(le.getId())) {
+                Optional<List<String>> msgLabels = gmailClient.getMessageLabelIds(le.getId());
+                if (msgLabels.isEmpty()) {
+                    deletedIgnored++;
+                } else {
+                    if (!ignoredEmailRepository.existsByEmailIdAndSmartLabelId(le.getId(), labelId)) {
+                        ignoredEmailRepository.save(new IgnoredEmail(le.getId(), labelId));
+                    }
+                    unlabelsDetected++;
+                    needsRetrain = true;
+                }
+                labeledEmailRepository.delete(le);
+                removedFromDb++;
+            }
+        }
+
+        int addedFromGmail = 0;
+        for (String gid : gmailIds) {
+            if (!dbIds.contains(gid)) {
+                var ceOpt = cachedEmailRepository.findById(gid);
+                if (ceOpt.isPresent()) {
+                    CachedEmail ce = ceOpt.get();
+                    LabeledEmail le = new LabeledEmail(
+                            ce.getId(), label, ce.getSender(), ce.getSubject(), ce.getSnippet(),
+                            ce.getEmailDate(), 0.0f, "gmail-sync"
+                    );
+                    labeledEmailRepository.save(le);
+                    addedFromGmail++;
+                }
+            }
+        }
+        labeledEmailRepository.flush();
+
+        if (needsRetrain && getPositiveCount(labelId) > 0) {
+            try {
+                retrainLabel(labelId);
+            } catch (Exception e) {
+                log.warn("Retrain after reconcile failed for '{}': {}", label.getName(), e.getMessage());
+            }
+        }
+
+        long finalDbTotal = labeledEmailRepository.countBySmartLabelId(labelId);
+        return new ReconcileResult(gmailIds.size(), (int) finalDbTotal, addedFromGmail, removedFromDb, unlabelsDetected, deletedIgnored);
+    }
+
     @Transactional
     public int clearEmails(Long labelId) {
         SmartLabel label = smartLabelRepository.findById(labelId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
 
         List<LabeledEmail> emails = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(labelId);
-        List<String> ids = emails.stream().map(LabeledEmail::getId).collect(Collectors.toList());
+        Set<String> allIdsToStrip = new LinkedHashSet<>();
+        emails.forEach(e -> allIdsToStrip.add(e.getId()));
 
-        // 1. Batch remove label from Gmail
-        if (!ids.isEmpty()) {
-            gmailClient.batchRemoveLabel(ids, label.getGmailLabelName());
+        // Also query Gmail directly so orphaned emails labeled in Gmail (even if DB was out of sync) get stripped!
+        String gLabel = label.getGmailLabelName();
+        allIdsToStrip.addAll(gmailClient.listMessageIdsForLabel(gLabel));
+
+        // 1. Batch remove label from ALL matching messages in Gmail
+        if (!allIdsToStrip.isEmpty()) {
+            gmailClient.batchRemoveLabel(new ArrayList<>(allIdsToStrip), gLabel);
         }
 
-        // 2. Delete all records from database
+        // 2. Delete all records from database and reset model version
         labeledEmailRepository.deleteAll(emails);
+        label.setModelVersion(0);
+        label.setLastTrainedAt(null);
+        smartLabelRepository.save(label);
 
-        log.info("Cleared {} emails for label '{}' and stripped Gmail label '{}'", ids.size(), label.getName(), label.getGmailLabelName());
-        return ids.size();
+        log.info("Cleared {} DB rows and stripped Gmail label '{}' from {} messages", emails.size(), gLabel, allIdsToStrip.size());
+        return allIdsToStrip.size();
     }
 
     public static final Set<String> DEFAULT_SLUGS = Set.of("jobs", "orders", "appointments", "school");

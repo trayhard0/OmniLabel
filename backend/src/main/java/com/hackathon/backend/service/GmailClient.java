@@ -586,6 +586,43 @@ public class GmailClient {
     }
 
     /**
+     * Lists ALL message IDs currently carrying a Gmail label (never creates the label).
+     * Used so Gmail is the source of truth for clear/reconcile operations.
+     */
+    public List<String> listMessageIdsForLabel(String labelName) {
+        if (labelName == null || labelName.isBlank()) return Collections.emptyList();
+        String labelId = findLabelId(labelName);
+        if (labelId == null) {
+            return Collections.emptyList();
+        }
+        List<String> ids = new ArrayList<>();
+        try {
+            String pageToken = null;
+            do {
+                paceRequest();
+                var req = getGmail().users().messages().list("me")
+                        .setLabelIds(List.of(labelId))
+                        .setMaxResults(500L);
+                if (pageToken != null) {
+                    req.setPageToken(pageToken);
+                }
+                ListMessagesResponse resp = req.execute();
+                if (resp.getMessages() != null) {
+                    for (Message m : resp.getMessages()) {
+                        if (m.getId() != null) {
+                            ids.add(m.getId());
+                        }
+                    }
+                }
+                pageToken = resp.getNextPageToken();
+            } while (pageToken != null && ids.size() < 2000);
+        } catch (Exception e) {
+            log.warn("Failed to list messages for Gmail label '{}': {}", labelName, e.getMessage());
+        }
+        return ids;
+    }
+
+    /**
      * Batch removes a label from multiple messages with chunking and individual fallback.
      */
     public void batchRemoveLabel(List<String> messageIds, String labelName) {
@@ -605,6 +642,7 @@ public class GmailClient {
                 return;
             }
             int batchSize = 100;
+            int totalSuccess = 0;
             for (int i = 0; i < cleanIds.size(); i += batchSize) {
                 List<String> subList = cleanIds.subList(i, Math.min(i + batchSize, cleanIds.size()));
                 try {
@@ -612,12 +650,22 @@ public class GmailClient {
                             new BatchModifyMessagesRequest()
                                      .setIds(subList)
                                      .setRemoveLabelIds(List.of(labelId))).execute();
+                    totalSuccess += subList.size();
                 } catch (Exception chunkEx) {
-                    log.warn("Batch chunk remove failed for {} IDs on label '{}' ({})",
+                    log.warn("Batch chunk remove failed for {} IDs on label '{}' ({}), falling back to individual removal...",
                             subList.size(), labelName, chunkEx.getMessage());
+                    for (String singleId : subList) {
+                        try {
+                            getGmail().users().messages().modify("me", singleId,
+                                    new ModifyMessageRequest().setRemoveLabelIds(List.of(labelId))).execute();
+                            totalSuccess++;
+                        } catch (Exception indEx) {
+                            log.debug("Individual label remove failed for {}: {}", singleId, indEx.getMessage());
+                        }
+                    }
                 }
             }
-            log.info("Batch removed label '{}' from messages in Gmail", labelName);
+            log.info("Batch removed label '{}' from {}/{} messages in Gmail", labelName, totalSuccess, cleanIds.size());
         } catch (Exception e) {
             log.warn("Failed to batch remove label '{}': {}", labelName, e.getMessage());
         }
