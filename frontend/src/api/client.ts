@@ -1,4 +1,4 @@
-import type { SmartLabel, LabeledEmail, CachedEmail, PickerEmailsResponse, TrainingStats, SyncResult, ReconcileResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
+import type { SmartLabel, LabeledEmail, CachedEmail, PickerEmailsResponse, ReviewQueueResponse, TrainingStats, SyncResult, ReconcileResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
 
 const BASE_URL = "/api/labels";
 
@@ -119,6 +119,33 @@ export async function addLabelExamples(labelId: number, exampleEmailIds: string[
   });
   if (!r.ok) {
     let msg = `Failed to save examples: ${r.status}`;
+    try {
+      const err = await r.json();
+      if (err.message) msg = err.message;
+      else if (err.error) msg = err.error;
+    } catch {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+export async function fetchReviewQueue(labelId: number, limit = 5, excludeIds: string[] = []): Promise<ReviewQueueResponse> {
+  const params = new URLSearchParams();
+  params.set("limit", String(limit));
+  if (excludeIds.length > 0) params.set("excludeIds", excludeIds.join(","));
+  const r = await fetch(`${BASE_URL}/${labelId}/review-queue?${params.toString()}`);
+  if (!r.ok) throw new Error(`Failed to load review queue: ${r.status}`);
+  return r.json();
+}
+
+export async function answerReviewItem(labelId: number, messageId: string, decision: "yes" | "no"): Promise<SmartLabel> {
+  const r = await fetch(`${BASE_URL}/${labelId}/review-queue/${encodeURIComponent(messageId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ decision }),
+  });
+  if (!r.ok) {
+    let msg = `Failed to save answer: ${r.status}`;
     try {
       const err = await r.json();
       if (err.message) msg = err.message;

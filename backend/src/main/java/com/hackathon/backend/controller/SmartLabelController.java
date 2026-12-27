@@ -300,6 +300,33 @@ public class SmartLabelController {
         return labelSyncService.retrainLabel(id);
     }
 
+    @GetMapping("/{id}/review-queue")
+    public LabelSyncService.ReviewQueueResponse getReviewQueue(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "5") int limit,
+            @RequestParam(defaultValue = "") String excludeIds) {
+        java.util.Set<String> skips = new java.util.HashSet<>();
+        if (excludeIds != null && !excludeIds.isBlank()) {
+            for (String s : excludeIds.split(",")) {
+                String t = s.trim();
+                if (!t.isEmpty()) skips.add(t);
+            }
+        }
+        return labelSyncService.getReviewQueue(id, limit, skips);
+    }
+
+    @PostMapping("/{id}/review-queue/{messageId}")
+    public SmartLabelDto answerReviewItem(
+            @PathVariable Long id,
+            @PathVariable String messageId,
+            @RequestBody java.util.Map<String, String> body) {
+        String decision = body != null ? body.get("decision") : null;
+        labelSyncService.answerReviewItem(id, messageId, decision);
+        SmartLabel updated = smartLabelRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + id));
+        return toDto(updated);
+    }
+
     @PostMapping("/{id}/sync")
     public SyncResultDto sync(@PathVariable Long id, @RequestParam(defaultValue = "100") int max) {
         return labelSyncService.syncLabelWithProgress(id, max, 25, null);

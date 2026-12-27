@@ -10,6 +10,7 @@ import { SyncProgressDrawer } from "./components/SyncProgressDrawer";
 import { SyncAuditModal } from "./components/SyncAuditModal";
 import { HardResetModal } from "./components/HardResetModal";
 import { PickExamplesModal } from "./components/PickExamplesModal";
+import { QuickReviewPanel } from "./components/QuickReviewPanel";
 import { TrashIcon, PencilIcon } from "./components/Icons";
 
 export default function App() {
@@ -26,6 +27,8 @@ export default function App() {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isHardResetModalOpen, setIsHardResetModalOpen] = useState(false);
   const [pickExamplesLabel, setPickExamplesLabel] = useState<SmartLabel | null>(null);
+  const [hiddenReviewIds, setHiddenReviewIds] = useState<Set<number>>(new Set());
+  const [reviewRefreshKey, setReviewRefreshKey] = useState(0);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [auditReport, setAuditReport] = useState<EmailAuditItem[] | null>(null);
   const [auditLabelName, setAuditLabelName] = useState<string>("");
@@ -199,6 +202,12 @@ export default function App() {
           loadEmails(currentSyncId);
         }
         loadLabels();
+        setHiddenReviewIds((prev) => {
+          const next = new Set(prev);
+          next.delete(currentSyncId);
+          return next;
+        });
+        setReviewRefreshKey((k) => k + 1);
         addToast(`Finished adding emails for "${currentSyncLabelName}".`, "success");
         if (!serverAuditReceived && currentAuditRef.current.length > 0) {
           setAuditLabelName(currentSyncLabelName);
@@ -321,7 +330,26 @@ export default function App() {
     if (activeLabelIdRef.current === labelId) {
       await loadEmails(labelId);
     }
+    setHiddenReviewIds((prev) => {
+      const next = new Set(prev);
+      next.delete(labelId);
+      return next;
+    });
+    setReviewRefreshKey((k) => k + 1);
     addToast(`Trained "${updated.name}" (v${updated.modelVersion}) with ${updated.positiveCount} examples.`, "success");
+  };
+
+  const handleReviewAnswered = async (updated: SmartLabel, decision: "yes" | "no") => {
+    setLabels((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
+    if (activeLabelIdRef.current === updated.id) {
+      await loadEmails(updated.id);
+    }
+    addToast(
+      decision === "yes"
+        ? `Added to "${updated.name}" and updated model.`
+        : `Excluded from "${updated.name}" and updated model.`,
+      decision === "yes" ? "success" : "info"
+    );
   };
 
   // Update existing label definition, prompt, or search query
@@ -467,6 +495,22 @@ export default function App() {
 
                 {/* Action Buttons */}
                 <div className="shrink-0 flex flex-wrap items-center gap-2">
+                  {activeLabel.usesTrainedModel && hiddenReviewIds.has(activeLabel.id) && (
+                    <button
+                      onClick={() => {
+                        setHiddenReviewIds((prev) => {
+                          const next = new Set(prev);
+                          next.delete(activeLabel.id);
+                          return next;
+                        });
+                        setReviewRefreshKey((k) => k + 1);
+                      }}
+                      disabled={isSyncing}
+                      className="px-3 py-1.5 text-xs font-medium text-gray-800 bg-white hover:bg-gray-50 border border-gray-300 rounded disabled:opacity-50"
+                    >
+                      Quick Check
+                    </button>
+                  )}
                   <button
                     onClick={() => setPickExamplesLabel(activeLabel)}
                     disabled={isSyncing}
@@ -511,6 +555,22 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            {/* Optional, dismissible Yes/No quick review panel */}
+            {activeLabel.usesTrainedModel && !hiddenReviewIds.has(activeLabel.id) && (
+              <QuickReviewPanel
+                label={activeLabel}
+                refreshKey={reviewRefreshKey}
+                onHide={() =>
+                  setHiddenReviewIds((prev) => {
+                    const next = new Set(prev);
+                    next.add(activeLabel.id);
+                    return next;
+                  })
+                }
+                onAnswered={handleReviewAnswered}
+              />
+            )}
 
             {/* Email Stream */}
             <EmailList

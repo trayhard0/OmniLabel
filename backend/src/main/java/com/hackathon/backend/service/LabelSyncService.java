@@ -903,6 +903,194 @@ public class LabelSyncService {
         log.info("Cleared negative feedback exclusions for label id {}", labelId);
     }
 
+    public record ReviewQueueItem(
+            String id,
+            String sender,
+            String subject,
+            String snippet,
+            Instant emailDate,
+            double score,
+            boolean alreadyLabeled,
+            String bucket
+    ) {}
+
+    public record ReviewQueueResponse(
+            List<ReviewQueueItem> items,
+            double threshold,
+            int candidatesScored
+    ) {}
+
+    private static final int REVIEW_QUEUE_MAX_CANDIDATES = 120;
+
+    /**
+     * Build a compact Yes/No review batch using the single global threshold:
+     * ~60% borderline (closest to threshold) + ~40% top-scoring unverified emails.
+     * Purely score-based and local. Skipped IDs are passed by the caller so Skip
+     * never records negative feedback.
+     */
+    @Transactional(readOnly = true)
+    public ReviewQueueResponse getReviewQueue(Long labelId, int limit, Set<String> skipIds) {
+        SmartLabel label = smartLabelRepository.findById(labelId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
+        if (!usesTrainedModel(labelId)) {
+            return new ReviewQueueResponse(Collections.emptyList(), 0.45, 0);
+        }
+
+        int cappedLimit = Math.max(1, Math.min(limit, 10));
+        List<LabeledEmail> labelRows = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(labelId);
+        Set<String> verifiedIds = labelRows.stream()
+                .filter(le -> le.isExample() || le.isUserCorrected())
+                .map(LabeledEmail::getId)
+                .collect(Collectors.toSet());
+        Set<String> labeledUnverifiedIds = labelRows.stream()
+                .filter(le -> !le.isExample() && !le.isUserCorrected())
+                .map(LabeledEmail::getId)
+                .collect(Collectors.toSet());
+        Set<String> ignoredIds = ignoredEmailRepository.findBySmartLabelId(labelId).stream()
+                .map(IgnoredEmail::getEmailId)
+                .collect(Collectors.toSet());
+        Set<String> skipped = skipIds != null ? skipIds : Collections.emptySet();
+
+        List<CachedEmail> candidates = cachedEmailRepository.findAll().stream()
+                .filter(ce -> !verifiedIds.contains(ce.getId())
+                        && !ignoredIds.contains(ce.getId())
+                        && !skipped.contains(ce.getId()))
+                .sorted(Comparator.comparing(CachedEmail::getEmailDate, Comparator.nullsLast(Comparator.reverseOrder())))
+                .limit(REVIEW_QUEUE_MAX_CANDIDATES)
+                .toList();
+
+        if (candidates.isEmpty()) {
+            return new ReviewQueueResponse(Collections.emptyList(), 0.45, 0);
+        }
+
+        List<MlClient.EmailBatchItem> items = candidates.stream()
+                .map(LabelSyncService::toBatchItem)
+                .toList();
+        MlClient.TrainedClassifyResponse resp;
+        try {
+            resp = mlClient.classifyTrained(label.getSlug(), items);
+        } catch (MlClient.LabelNotTrainedException nte) {
+            boolean trained = retrainLabel(labelId);
+            if (!trained) {
+                return new ReviewQueueResponse(Collections.emptyList(), 0.45, 0);
+            }
+            resp = mlClient.classifyTrained(label.getSlug(), items);
+        }
+
+        double thr = resp.threshold_used() > 0 ? resp.threshold_used() : 0.45;
+        Map<String, CachedEmail> byId = candidates.stream()
+                .collect(Collectors.toMap(CachedEmail::getId, ce -> ce, (a, b) -> a));
+
+        List<MlClient.TrainedItemResult> scored = resp.results() != null ? resp.results() : Collections.emptyList();
+        if (scored.isEmpty()) {
+            return new ReviewQueueResponse(Collections.emptyList(), thr, 0);
+        }
+
+        int nBorder = Math.min(scored.size(), (int) Math.round(cappedLimit * 0.6));
+        List<ReviewQueueItem> chosen = new ArrayList<>(cappedLimit);
+        Set<String> pickedIds = new HashSet<>();
+
+        List<MlClient.TrainedItemResult> byBorder = new ArrayList<>(scored);
+        byBorder.sort(Comparator.comparingDouble(r -> Math.abs(r.score() - thr)));
+        for (MlClient.TrainedItemResult r : byBorder) {
+            if (chosen.size() >= nBorder) break;
+            CachedEmail ce = byId.get(r.id());
+            if (ce != null && pickedIds.add(ce.getId())) {
+                chosen.add(new ReviewQueueItem(
+                        ce.getId(), safe(ce.getSender()), safe(ce.getSubject()), safe(ce.getSnippet()),
+                        ce.getEmailDate(), r.score(), labeledUnverifiedIds.contains(ce.getId()), "borderline"
+                ));
+            }
+        }
+
+        List<MlClient.TrainedItemResult> byTop = new ArrayList<>(scored);
+        byTop.sort((a, b) -> Double.compare(b.score(), a.score()));
+        for (MlClient.TrainedItemResult r : byTop) {
+            if (chosen.size() >= cappedLimit) break;
+            CachedEmail ce = byId.get(r.id());
+            if (ce != null && pickedIds.add(ce.getId())) {
+                chosen.add(new ReviewQueueItem(
+                        ce.getId(), safe(ce.getSender()), safe(ce.getSubject()), safe(ce.getSnippet()),
+                        ce.getEmailDate(), r.score(), labeledUnverifiedIds.contains(ce.getId()), "top"
+                ));
+            }
+        }
+
+        return new ReviewQueueResponse(chosen, thr, scored.size());
+    }
+
+    /**
+     * Record a user's Yes/No answer on a review-queue email:
+     *  - "yes": mark confirmed positive, add Gmail label asynchronously (never archive), retrain.
+     *  - "no":  insert into IgnoredEmail (never filtered), remove from DB & Gmail if present, retrain.
+     */
+    @Transactional
+    public void answerReviewItem(Long labelId, String messageId, String decision) {
+        if (decision == null || decision.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Decision must be 'yes' or 'no'");
+        }
+        String norm = decision.trim().toLowerCase(Locale.ROOT);
+        if (!norm.equals("yes") && !norm.equals("no")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Decision must be 'yes' or 'no'");
+        }
+
+        SmartLabel label = smartLabelRepository.findById(labelId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
+
+        if (norm.equals("yes")) {
+            LabeledEmail existing = labeledEmailRepository.findByIdAndSmartLabelId(messageId, labelId).orElse(null);
+            if (existing != null) {
+                existing.setUserCorrected(true);
+                labeledEmailRepository.saveAndFlush(existing);
+            } else {
+                CachedEmail ce = cachedEmailRepository.findById(messageId)
+                        .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Email not found in cache: " + messageId));
+                LabeledEmail le = new LabeledEmail(
+                        ce.getId(), label, safe(ce.getSender()), safe(ce.getSubject()), safe(ce.getSnippet()),
+                        ce.getEmailDate(), 1.0f, "user-review"
+                );
+                le.setUserCorrected(true);
+                labeledEmailRepository.saveAndFlush(le);
+            }
+            // Clear any prior explicit rejection if user changed their mind
+            if (ignoredEmailRepository.existsByEmailIdAndSmartLabelId(messageId, labelId)) {
+                ignoredEmailRepository.findBySmartLabelId(labelId).stream()
+                        .filter(ie -> messageId.equals(ie.getEmailId()))
+                        .forEach(ignoredEmailRepository::delete);
+            }
+            // Add label in Gmail asynchronously (never removes INBOX)
+            final String gLabel = label.getGmailLabelName();
+            GMAIL_TAGGING_POOL.submit(() -> {
+                try {
+                    gmailClient.ensureLabelExists(gLabel);
+                    gmailClient.batchAddLabel(List.of(messageId), gLabel);
+                } catch (Exception e) {
+                    log.warn("Failed to apply Gmail label '{}' for reviewed email {}: {}", gLabel, messageId, e.getMessage());
+                }
+            });
+        } else {
+            // Explicit user rejection — NEVER filtered by cleaner negatives
+            if (!ignoredEmailRepository.existsByEmailIdAndSmartLabelId(messageId, labelId)) {
+                ignoredEmailRepository.save(new IgnoredEmail(messageId, labelId));
+            }
+            labeledEmailRepository.findByIdAndSmartLabelId(messageId, labelId).ifPresent(le -> {
+                labeledEmailRepository.delete(le);
+                try {
+                    gmailClient.removeLabel(messageId, label.getGmailLabelName());
+                } catch (Exception e) {
+                    log.warn("Failed to remove Gmail label '{}' for rejected email {}: {}", label.getGmailLabelName(), messageId, e.getMessage());
+                }
+            });
+            labeledEmailRepository.flush();
+        }
+
+        try {
+            retrainLabel(labelId);
+        } catch (Exception e) {
+            log.warn("Retrain after review decision '{}' failed for '{}': {}", norm, label.getName(), e.getMessage());
+        }
+    }
+
     public record ReconcileResult(
             int gmailTotal,
             int dbTotal,

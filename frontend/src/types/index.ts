@@ -49,6 +49,23 @@ export type LabeledEmail = {
   labeledAt: string;
 };
 
+export type ReviewQueueItem = {
+  id: string;
+  sender: string;
+  subject: string;
+  snippet: string;
+  emailDate: string;
+  score: number;
+  alreadyLabeled: boolean;
+  bucket: "borderline" | "top";
+};
+
+export type ReviewQueueResponse = {
+  items: ReviewQueueItem[];
+  threshold: number;
+  candidatesScored: number;
+};
+
 export type TrainingStats = {
   labelId: number;
   modelVersion: number;
