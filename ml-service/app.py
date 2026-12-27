@@ -96,3 +96,33 @@ def classify_batch_endpoint(req: BatchClassifyRequest):
         results=[BatchItemResult(**r) for r in results],
         batch_size=len(results)
     )
+
+import label_model
+
+class TrainLabelRequest(BaseModel):
+    label_id: str
+    positives: List[BatchEmailItem]
+    negatives: List[BatchEmailItem]
+
+class TrainedClassifyRequest(BaseModel):
+    label_id: str
+    emails: List[BatchEmailItem]
+    threshold: float = 0.5
+
+_trained = {}
+
+@app.post("/train-label")
+def train_label(req: TrainLabelRequest):
+    model = label_model.LabelModel().train(
+        [e.dict() for e in req.positives], [e.dict() for e in req.negatives])
+    _trained[req.label_id] = model
+    return {"label_id": req.label_id, "positives": len(req.positives),
+            "negatives": len(req.negatives)}
+
+@app.post("/classify-trained")
+def classify_trained(req: TrainedClassifyRequest):
+    model = _trained.get(req.label_id)
+    if model is None:
+        return {"results": [], "batch_size": 0, "error": "label not trained"}
+    results = model.predict([e.dict() for e in req.emails], req.threshold)
+    return {"results": results, "batch_size": len(results)}
