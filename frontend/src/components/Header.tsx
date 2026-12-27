@@ -58,6 +58,12 @@ export function Header({
                     onClick={() => onSelectLabel(l.id)}
                     className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium"
                   >
+                    {!l.usesTrainedModel && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                        title="Needs examples before syncing"
+                      />
+                    )}
                     <span>{l.name}</span>
                     {l.emailCount > 0 && (
                       <span

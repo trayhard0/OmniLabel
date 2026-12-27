@@ -9,6 +9,7 @@ import { ToastContainer, type ToastMessage } from "./components/Toast";
 import { SyncProgressDrawer } from "./components/SyncProgressDrawer";
 import { SyncAuditModal } from "./components/SyncAuditModal";
 import { HardResetModal } from "./components/HardResetModal";
+import { PickExamplesModal } from "./components/PickExamplesModal";
 import { TrashIcon, PencilIcon } from "./components/Icons";
 
 export default function App() {
@@ -23,6 +24,7 @@ export default function App() {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isHardResetModalOpen, setIsHardResetModalOpen] = useState(false);
+  const [pickExamplesLabel, setPickExamplesLabel] = useState<SmartLabel | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [auditReport, setAuditReport] = useState<EmailAuditItem[] | null>(null);
   const [auditLabelName, setAuditLabelName] = useState<string>("");
@@ -90,9 +92,14 @@ export default function App() {
   // Active label object
   const activeLabel = labels.find((l) => l.id === activeLabelId);
 
-  // Live streaming sync
+  // Live streaming sync (refuses silent zero-shot fallback when label is untrained)
   const handleSync = (candidates: any = 100) => {
     if (!activeLabelId || !activeLabel || isSyncing) return;
+    if (!activeLabel.usesTrainedModel) {
+      setPickExamplesLabel(activeLabel);
+      addToast(`Pick 5–10 example emails to train "${activeLabel.name}" before syncing.`, "info");
+      return;
+    }
     const currentSyncId = activeLabelId;
     const currentSyncLabelName = activeLabel.name;
     const maxCandidates = typeof candidates === "number" && !isNaN(candidates) && candidates > 0 ? candidates : 100;
@@ -280,12 +287,27 @@ export default function App() {
     }
   };
 
-  // Create new label
+  // Create new label (always force example picker if no seed examples were picked in modal)
   const handleCreateLabel = async (req: any) => {
     const created = await api.createLabel(req);
     await loadLabels();
     setActiveLabelId(created.id);
-    addToast(`Label "${created.name}" created and synced with Gmail`, "success");
+    if (!created.usesTrainedModel) {
+      setPickExamplesLabel(created);
+      addToast(`Label "${created.name}" created — pick 5–10 examples to train it.`, "info");
+    } else {
+      addToast(`Label "${created.name}" created and trained with ${created.exampleCount} examples.`, "success");
+    }
+  };
+
+  // Save picked examples and train label model
+  const handleSaveExamples = async (labelId: number, exampleEmailIds: string[]) => {
+    const updated = await api.addLabelExamples(labelId, exampleEmailIds);
+    setLabels((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
+    if (activeLabelIdRef.current === labelId) {
+      await loadEmails(labelId);
+    }
+    addToast(`Trained "${updated.name}" (v${updated.modelVersion}) with ${updated.positiveCount} examples.`, "success");
   };
 
   // Update existing label definition, prompt, or cold start query
@@ -413,9 +435,26 @@ export default function App() {
                   <span className="text-[#71717a]">
                     {activeLabel.usesTrainedModel
                       ? `model v${activeLabel.modelVersion} · ${activeLabel.unlabelCount} unlabels`
-                      : "zero-shot fallback (add examples to train)"}
+                      : "untrained — pick examples before syncing"}
                   </span>
                 </div>
+
+                {!activeLabel.usesTrainedModel && (
+                  <div className="mt-3 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-amber-200">
+                      <span className="font-semibold">Not trained yet.</span>{" "}
+                      <span className="text-amber-300/80">
+                        Pick 5–10 example emails so OmniLabel does not fall back to noisy zero-shot tagging.
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => setPickExamplesLabel(activeLabel)}
+                      className="px-3 py-1.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-500 rounded-md transition-colors shrink-0"
+                    >
+                      Pick Examples
+                    </button>
+                  </div>
+                )}
 
                 {activeLabel.gmailQuery && (
                   <div className="flex items-center flex-wrap gap-2 mt-3 text-xs text-[#71717a]">
@@ -450,7 +489,9 @@ export default function App() {
               onViewAudit={() => setIsAuditModalOpen(true)}
               hasAudit={!!(auditReport && auditReport.length > 0)}
               isSyncing={isSyncing}
+              isUntrained={!activeLabel.usesTrainedModel}
               onSync={handleSync}
+              onPickExamples={() => setPickExamplesLabel(activeLabel)}
               labelName={activeLabel.name}
             />
           </div>
@@ -466,6 +507,13 @@ export default function App() {
         onClose={() => setIsCreateModalOpen(false)}
         onCreate={handleCreateLabel}
         existingNames={labels.map((l) => l.name)}
+      />
+
+      <PickExamplesModal
+        isOpen={pickExamplesLabel !== null}
+        label={pickExamplesLabel}
+        onClose={() => setPickExamplesLabel(null)}
+        onSave={handleSaveExamples}
       />
 
       <HardResetModal

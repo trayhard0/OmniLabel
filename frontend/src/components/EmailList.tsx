@@ -14,7 +14,9 @@ interface EmailListProps {
   onViewAudit?: () => void;
   hasAudit?: boolean;
   isSyncing: boolean;
+  isUntrained?: boolean;
   onSync: (maxCandidates?: number) => void;
+  onPickExamples?: () => void;
   labelName: string;
 }
 
@@ -27,7 +29,9 @@ export function EmailList({
   onViewAudit,
   hasAudit,
   isSyncing,
+  isUntrained = false,
   onSync,
+  onPickExamples,
   labelName,
 }: EmailListProps) {
   const [search, setSearch] = useState("");
@@ -171,7 +175,14 @@ export function EmailList({
               ? "Try adjusting your search keywords."
               : "Sync your Gmail to search past emails and classify incoming ones automatically."}
           </p>
-          {!search && (
+          {!search && isUntrained && onPickExamples ? (
+            <button
+              onClick={onPickExamples}
+              className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-500 rounded-md transition-colors"
+            >
+              Pick Examples (5–10)
+            </button>
+          ) : !search ? (
             <button
               onClick={() => onSync(100)}
               disabled={isSyncing}
@@ -179,7 +190,7 @@ export function EmailList({
             >
               {isSyncing ? "Scanning Gmail..." : "Scan & Label Gmail"}
             </button>
-          )}
+          ) : null}
         </div>
       ) : (
         <>

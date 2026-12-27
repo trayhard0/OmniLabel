@@ -88,6 +88,30 @@ export async function fetchCachedEmails(): Promise<CachedEmail[]> {
   return r.json();
 }
 
+export async function refreshEmailCache(max = 100): Promise<CachedEmail[]> {
+  const r = await fetch(`${BASE_URL}/refresh-cache?max=${max}`, { method: "POST" });
+  if (!r.ok) throw new Error(`Failed to load recent Gmail emails: ${r.status}`);
+  return r.json();
+}
+
+export async function addLabelExamples(labelId: number, exampleEmailIds: string[]): Promise<SmartLabel> {
+  const r = await fetch(`${BASE_URL}/${labelId}/examples`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ exampleEmailIds }),
+  });
+  if (!r.ok) {
+    let msg = `Failed to save examples: ${r.status}`;
+    try {
+      const err = await r.json();
+      if (err.message) msg = err.message;
+      else if (err.error) msg = err.error;
+    } catch {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
 export async function fetchTrainingStats(labelId: number): Promise<TrainingStats> {
   const r = await fetch(`${BASE_URL}/${labelId}/training-stats`);
   if (!r.ok) throw new Error(`Failed to fetch training stats: ${r.status}`);
