@@ -54,3 +54,8 @@ target/
 *.mv.db
 *.trace.db
 data/
+
+# Benchmark scratch files
+ml-service/benchmark/*_draft.json
+ml-service/benchmark/review_notes.md
+ml-service/benchmark/unlabeled*.json
