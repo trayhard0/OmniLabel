@@ -7,7 +7,24 @@ export type SmartLabel = {
   prompt: string;
   gmailQuery: string;
   emailCount: number;
+  modelVersion: number;
+  positiveCount: number;
+  exampleCount: number;
+  confirmedCount: number;
+  unlabelCount: number;
+  cliffTarget: number;
+  designK: number;
+  usesTrainedModel: boolean;
   createdAt: string;
+};
+
+export type CachedEmail = {
+  id: string;
+  sender: string;
+  subject: string;
+  snippet: string;
+  emailDate: string;
+  isPromotional?: boolean;
 };
 
 export type LabeledEmail = {
@@ -20,7 +37,21 @@ export type LabeledEmail = {
   confidence: number;
   classificationSource: string;
   isUserCorrected: boolean;
+  isExample: boolean;
   labeledAt: string;
+};
+
+export type TrainingStats = {
+  labelId: number;
+  modelVersion: number;
+  lastTrainedAt: string | null;
+  exampleCount: number;
+  confirmedCount: number;
+  totalPositives: number;
+  unlabelCount: number;
+  designK: number;
+  cliffTarget: number;
+  usesTrainedModel: boolean;
 };
 
 export type SyncResult = {
@@ -64,6 +95,7 @@ export type CreateLabelRequest = {
   prompt: string;
   icon?: string;
   gmailQuery?: string;
+  exampleEmailIds?: string[];
 };
 
 export type UpdateLabelRequest = {

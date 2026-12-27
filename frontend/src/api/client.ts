@@ -1,4 +1,4 @@
-import type { SmartLabel, LabeledEmail, SyncResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
+import type { SmartLabel, LabeledEmail, CachedEmail, TrainingStats, SyncResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
 
 const BASE_URL = "/api/labels";
 
@@ -74,6 +74,24 @@ export function syncLabelStream(
 export async function untagEmail(labelId: number, messageId: string): Promise<void> {
   const r = await fetch(`${BASE_URL}/${labelId}/emails/${messageId}`, { method: "DELETE" });
   if (!r.ok) throw new Error(`Failed to untag email: ${r.status}`);
+}
+
+export async function confirmEmail(labelId: number, messageId: string): Promise<LabeledEmail> {
+  const r = await fetch(`${BASE_URL}/${labelId}/emails/${messageId}/confirm`, { method: "POST" });
+  if (!r.ok) throw new Error(`Failed to confirm email: ${r.status}`);
+  return r.json();
+}
+
+export async function fetchCachedEmails(): Promise<CachedEmail[]> {
+  const r = await fetch(`${BASE_URL}/cached-emails`);
+  if (!r.ok) throw new Error(`Failed to fetch cached emails: ${r.status}`);
+  return r.json();
+}
+
+export async function fetchTrainingStats(labelId: number): Promise<TrainingStats> {
+  const r = await fetch(`${BASE_URL}/${labelId}/training-stats`);
+  if (!r.ok) throw new Error(`Failed to fetch training stats: ${r.status}`);
+  return r.json();
 }
 
 export async function createLabel(data: CreateLabelRequest): Promise<SmartLabel> {

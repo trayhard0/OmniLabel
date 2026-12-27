@@ -6,17 +6,23 @@ import { decodeHtmlEntities } from "../utils/format";
 interface EmailCardProps {
   email: LabeledEmail;
   onUntag: (messageId: string) => void;
+  onConfirm?: (messageId: string) => void;
   isUntagging?: boolean;
+  isConfirming?: boolean;
 }
 
-export function EmailCard({ email, onUntag, isUntagging = false }: EmailCardProps) {
-  // Format sender to clean display name and decode entities
+export function EmailCard({
+  email,
+  onUntag,
+  onConfirm,
+  isUntagging = false,
+  isConfirming = false,
+}: EmailCardProps) {
   const rawSender = email.sender
     ? email.sender.replace(/<.*?>/, "").trim() || email.sender
     : "Unknown Sender";
   const cleanSender = decodeHtmlEntities(rawSender.replace(/^"(.*)"$/, "$1"));
 
-  // Format date safely
   const formattedDate = (() => {
     try {
       if (!email.emailDate) return "Recent";
@@ -35,11 +41,11 @@ export function EmailCard({ email, onUntag, isUntagging = false }: EmailCardProp
   })();
 
   const gmailUrl = `https://mail.google.com/mail/u/0/#all/${email.id}`;
+  const isVerified = email.isExample || email.isUserCorrected;
 
   return (
     <div className="group relative bg-[#18181b] hover:bg-[#202024] border border-[#27272a] hover:border-[#3f3f46] rounded-lg p-4 transition-all duration-150 shadow-sm">
       <div className="flex items-start justify-between gap-4">
-        {/* Left: Sender & Subject */}
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-1">
             <span className="font-semibold text-sm text-[#f4f4f5] truncate">
@@ -60,8 +66,19 @@ export function EmailCard({ email, onUntag, isUntagging = false }: EmailCardProp
           </p>
         </div>
 
-        {/* Right: Actions */}
+        {/* Actions: confirm (subtle checkmark), open in Gmail, untag */}
         <div className="flex items-center gap-1.5 opacity-80 group-hover:opacity-100 transition-opacity shrink-0">
+          {!isVerified && onConfirm && (
+            <button
+              onClick={() => onConfirm(email.id)}
+              disabled={isConfirming}
+              title="Confirm match (adds to training examples)"
+              className="p-1.5 text-[#a1a1aa] hover:text-emerald-400 hover:bg-emerald-500/10 rounded transition-colors disabled:opacity-50 text-xs leading-none font-bold"
+            >
+              ✓
+            </button>
+          )}
+
           <a
             href={gmailUrl}
             target="_blank"
@@ -75,7 +92,7 @@ export function EmailCard({ email, onUntag, isUntagging = false }: EmailCardProp
           <button
             onClick={() => onUntag(email.id)}
             disabled={isUntagging}
-            title="Untag (Remove from Gmail & correct model)"
+            title="Remove label from Gmail and use as negative example"
             className="p-1.5 text-[#a1a1aa] hover:text-red-400 hover:bg-red-500/10 rounded transition-colors disabled:opacity-50"
           >
             <TrashIcon className="w-4 h-4" />
@@ -83,22 +100,25 @@ export function EmailCard({ email, onUntag, isUntagging = false }: EmailCardProp
         </div>
       </div>
 
-      {/* Footer Info Pill */}
+      {/* Footer Info: raw model score */}
       <div className="mt-3 pt-2.5 border-t border-[#27272a]/60 flex items-center justify-between text-[11px] text-[#71717a]">
         <div className="flex items-center gap-2">
-          <span className="px-1.5 py-0.5 rounded bg-[#27272a] text-[#a1a1aa] font-mono">
-            {Math.round(email.confidence * 100)}% match
-          </span>
+          {!email.isExample && (
+            <span className="px-1.5 py-0.5 rounded bg-[#27272a] text-[#a1a1aa] font-mono">
+              score {Number(email.confidence).toFixed(3)}
+            </span>
+          )}
           <span className="truncate max-w-[200px]">
             {email.classificationSource}
           </span>
         </div>
 
-        {email.isUserCorrected && (
-          <span className="text-indigo-400 font-medium">User Verified</span>
-        )}
+        {email.isExample ? (
+          <span className="text-indigo-400 font-medium">Seed example</span>
+        ) : email.isUserCorrected ? (
+          <span className="text-emerald-400 font-medium">Confirmed</span>
+        ) : null}
       </div>
     </div>
   );
 }
-

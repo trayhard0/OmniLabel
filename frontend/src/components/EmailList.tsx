@@ -8,6 +8,7 @@ const PAGE_SIZE = 50;
 interface EmailListProps {
   emails: LabeledEmail[];
   onUntag: (messageId: string) => void;
+  onConfirm?: (messageId: string) => void;
   onClearAll?: () => void;
   onDeleteLabel?: () => void;
   onViewAudit?: () => void;
@@ -20,6 +21,7 @@ interface EmailListProps {
 export function EmailList({
   emails,
   onUntag,
+  onConfirm,
   onClearAll,
   onDeleteLabel,
   onViewAudit,
@@ -30,19 +32,24 @@ export function EmailList({
 }: EmailListProps) {
   const [search, setSearch] = useState("");
   const [untaggingId, setUntaggingId] = useState<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [showUnverifiedOnly, setShowUnverifiedOnly] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
 
-  // Search across ALL emails in this category
   const filteredEmails = useMemo(() => {
-    if (!search.trim()) return emails;
+    let base = emails;
+    if (showUnverifiedOnly) {
+      base = base.filter((e) => !e.isExample && !e.isUserCorrected);
+    }
+    if (!search.trim()) return base;
     const q = search.toLowerCase();
-    return emails.filter(
+    return base.filter(
       (e) =>
         e.sender.toLowerCase().includes(q) ||
         e.subject.toLowerCase().includes(q) ||
         e.snippet.toLowerCase().includes(q)
     );
-  }, [emails, search]);
+  }, [emails, search, showUnverifiedOnly]);
 
   // Reset to page 1 whenever category or search filter changes
   useEffect(() => {
@@ -64,6 +71,16 @@ export function EmailList({
       await onUntag(messageId);
     } finally {
       setUntaggingId(null);
+    }
+  };
+
+  const handleConfirm = async (messageId: string) => {
+    if (!onConfirm) return;
+    setConfirmingId(messageId);
+    try {
+      await onConfirm(messageId);
+    } finally {
+      setConfirmingId(null);
     }
   };
 
@@ -89,6 +106,18 @@ export function EmailList({
         </div>
 
         <div className="flex items-center gap-3">
+          <button
+            onClick={() => setShowUnverifiedOnly((v) => !v)}
+            className={`text-xs px-2.5 py-1 rounded border transition-colors ${
+              showUnverifiedOnly
+                ? "text-indigo-300 bg-indigo-500/15 border-indigo-500/40"
+                : "text-[#a1a1aa] hover:text-white bg-[#18181b] border-[#27272a]"
+            }`}
+            title="Show only unconfirmed matches for quick review / cleanup"
+          >
+            Needs review
+          </button>
+
           <div className="text-xs text-[#71717a] flex items-center gap-1.5">
             <span>
               Showing {filteredEmails.length > 0 ? `${startIndex + 1}–${endIndex}` : 0} of {filteredEmails.length}
@@ -160,7 +189,9 @@ export function EmailList({
                 key={email.id}
                 email={email}
                 onUntag={handleUntag}
+                onConfirm={onConfirm ? handleConfirm : undefined}
                 isUntagging={untaggingId === email.id}
+                isConfirming={confirmingId === email.id}
               />
             ))}
           </div>

@@ -228,6 +228,23 @@ export default function App() {
     loadLabels();
   };
 
+  // Confirm an email match (positive feedback + retrain)
+  const handleConfirm = async (messageId: string) => {
+    if (!activeLabelId) return;
+    setEmails((prev) =>
+      prev.map((e) => (e.id === messageId ? { ...e, isUserCorrected: true } : e))
+    );
+    try {
+      await api.confirmEmail(activeLabelId, messageId);
+      await loadLabels();
+      addToast("Confirmed match and updated label model", "success");
+    } catch (err: any) {
+      console.error("Confirm error:", err);
+      addToast("Failed to confirm email", "error");
+      if (activeLabelId) loadEmails(activeLabelId);
+    }
+  };
+
   // Untag an email
   const handleUntag = async (messageId: string) => {
     if (!activeLabelId) return;
@@ -381,6 +398,26 @@ export default function App() {
                   {activeLabel.prompt}
                 </p>
 
+                {/* Training progress (real DB counts) */}
+                <div className="mt-3 flex flex-wrap items-center gap-3 text-[11px] text-[#a1a1aa]">
+                  <span className="font-mono">
+                    {activeLabel.positiveCount} / {activeLabel.cliffTarget} confirmed examples
+                  </span>
+                  <div className="w-32 h-1.5 bg-[#27272a] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-indigo-500 transition-all"
+                      style={{
+                        width: `${Math.min(100, Math.round((activeLabel.positiveCount / Math.max(1, activeLabel.cliffTarget)) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                  <span className="text-[#71717a]">
+                    {activeLabel.usesTrainedModel
+                      ? `model v${activeLabel.modelVersion} · ${activeLabel.unlabelCount} unlabels`
+                      : "zero-shot fallback (add examples to train)"}
+                  </span>
+                </div>
+
                 {activeLabel.gmailQuery && (
                   <div className="flex items-center flex-wrap gap-2 mt-3 text-xs text-[#71717a]">
                     <span className="truncate max-w-md font-mono text-[11px] text-[#71717a] bg-[#141416] px-2 py-0.5 rounded border border-[#27272a]" title={activeLabel.gmailQuery}>
@@ -408,6 +445,7 @@ export default function App() {
             <EmailList
               emails={emails}
               onUntag={handleUntag}
+              onConfirm={handleConfirm}
               onClearAll={handleClearAll}
               onDeleteLabel={() => handleDeleteLabel(activeLabel)}
               onViewAudit={() => setIsAuditModalOpen(true)}
