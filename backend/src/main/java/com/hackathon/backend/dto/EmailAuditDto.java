@@ -5,20 +5,7 @@ public record EmailAuditDto(
         String sender,
         String subject,
         boolean isMatch,
-        double latencyMs,
-        double confidence,
-        String source,      // "cached", "sentence-transformer"
+        double score,
+        String source,      // "cached", "ignored", "label-lr", "zero-shot"
         String details
-) {
-    public EmailAuditDto(
-            String id,
-            String sender,
-            String subject,
-            boolean isMatch,
-            double latencyMs,
-            String source,
-            String details
-    ) {
-        this(id, sender, subject, isMatch, latencyMs, isMatch ? 0.95 : 0.50, source, details);
-    }
-}
+) {}

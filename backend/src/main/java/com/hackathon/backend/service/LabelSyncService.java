@@ -310,9 +310,8 @@ public class LabelSyncService {
                     "Connecting to Gmail and downloading candidate messages...",
                     null,
                     false,
-                    0,
                     0.0,
-                    "sentence-transformer",
+                    usesTrainedModel(label.getId()) ? "label-lr" : "zero-shot",
                     "Searching Gmail candidates..."
             ));
         }
@@ -385,9 +384,6 @@ public class LabelSyncService {
                     }
                 }
 
-                double itemLatency = batchToProcess.isEmpty() ? 0.0
-                        : Math.round((batchLatencyMs / batchToProcess.size()) * 10.0) / 10.0;
-
                 for (EmailDto dto : batchToProcess) {
                     if (isCancelled.getAsBoolean()) break;
                     evaluated[0]++;
@@ -429,7 +425,6 @@ public class LabelSyncService {
                             dto.from(),
                             dto.subject(),
                             isMatch,
-                            itemLatency,
                             score,
                             auditSource,
                             detailText
@@ -444,7 +439,6 @@ public class LabelSyncService {
                                 dto.subject(),
                                 dto.from(),
                                 isMatch,
-                                itemLatency,
                                 score,
                                 auditSource,
                                 null
@@ -499,7 +493,6 @@ public class LabelSyncService {
                                         dto.from(),
                                         dto.subject(),
                                         false,
-                                        0.1,
                                         0.0,
                                         "ignored",
                                         "Untagged by user (negative feedback)"
@@ -514,7 +507,6 @@ public class LabelSyncService {
                                             dto.subject(),
                                             dto.from(),
                                             false,
-                                            0.1,
                                             0.0,
                                             "ignored",
                                             null
@@ -523,11 +515,7 @@ public class LabelSyncService {
                                 return;
                             }
 
-                            long iterationStart = System.nanoTime();
                             boolean isAlreadyStored = labeledEmailRepository.existsByIdAndSmartLabelId(dto.id(), label.getId());
-                            double rawCacheMs = (System.nanoTime() - iterationStart) / 1_000_000.0;
-                            double cacheCheckMs = Math.round(rawCacheMs * 10.0) / 10.0;
-                            if (cacheCheckMs <= 0.0) cacheCheckMs = 0.1;
 
                             if (isAlreadyStored) {
                                 alreadyStored[0]++;
@@ -536,8 +524,7 @@ public class LabelSyncService {
                                         dto.from(),
                                         dto.subject(),
                                         true,
-                                        cacheCheckMs,
-                                        1.0,
+                                        0.0,
                                         "cached",
                                         "Already labeled in database"
                                 ));
@@ -551,8 +538,7 @@ public class LabelSyncService {
                                             dto.subject(),
                                             dto.from(),
                                             true,
-                                            cacheCheckMs,
-                                            1.0,
+                                            0.0,
                                             "cached",
                                             null
                                     ));
@@ -580,7 +566,6 @@ public class LabelSyncService {
                                     "Downloading candidate batch from Gmail...",
                                     "Gmail Sync",
                                     false,
-                                    0,
                                     0.0,
                                     "network",
                                     null
@@ -623,8 +608,7 @@ public class LabelSyncService {
                     null,
                     null,
                     false,
-                    0,
-                    0.95,
+                    0.0,
                     null,
                     "Sync complete. " + matched[0] + " new emails labeled.",
                     auditList,
