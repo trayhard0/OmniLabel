@@ -66,8 +66,7 @@ export type EmailAuditItem = {
   sender: string;
   subject: string;
   isMatch: boolean;
-  latencyMs: number;
-  confidence?: number;
+  score: number;
   source: string;
   details?: string;
 };
@@ -80,8 +79,7 @@ export type SyncProgressEvent = {
   currentSubject?: string;
   currentSender?: string;
   isMatch: boolean;
-  latencyMs: number;
-  confidence?: number;
+  score: number;
   source?: string;
   message?: string;
   audit?: EmailAuditItem[];

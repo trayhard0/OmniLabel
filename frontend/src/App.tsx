@@ -110,7 +110,7 @@ export default function App() {
       targetMatches: maxCandidates,
       currentSubject: `Connecting to Gmail (scanning up to ${maxCandidates} candidate emails)...`,
       isMatch: false,
-      latencyMs: 0,
+      score: 0,
     });
 
     const closeStream = api.syncLabelStream(
@@ -125,9 +125,8 @@ export default function App() {
             sender: event.currentSender || "Unknown",
             subject: event.currentSubject,
             isMatch: event.isMatch,
-            latencyMs: event.latencyMs,
-            confidence: event.confidence,
-            source: event.source || "sentence-transformer",
+            score: event.score,
+            source: event.source || "label-lr",
             details: event.message,
           });
         }
