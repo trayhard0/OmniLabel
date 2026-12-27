@@ -6,19 +6,25 @@ BASE_DIR = Path(__file__).resolve().parent
 
 # Sentence Transformer Configuration
 EMBEDDING_MODEL_NAME = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
-SEMANTIC_MATCH_THRESHOLD = float(os.getenv("SEMANTIC_MATCH_THRESHOLD", "0.22"))
 
-# Multi-Anchor Field Weighting (60% Subject / 40% Body)
+# Per-label Logistic Regression (measured on frozen_emails.json + frozen_emails2.json at k=10)
+# See ml-service/benchmark/eval_label_model.py for full sweep results.
+LABEL_MODEL_FIELD_WEIGHTS = (0.33, 0.33, 0.34)  # sender, subject, snippet
+LABEL_MODEL_C = float(os.getenv("LABEL_MODEL_C", "5.0"))
+LABEL_MODEL_THRESHOLD = float(os.getenv("LABEL_MODEL_THRESHOLD", "0.45"))
+LABEL_MODEL_CLASS_WEIGHT = os.getenv("LABEL_MODEL_CLASS_WEIGHT", "balanced")
+LABEL_MODEL_MAX_ITER = int(os.getenv("LABEL_MODEL_MAX_ITER", "1000"))
+LABEL_MODEL_SEED = int(os.getenv("LABEL_MODEL_SEED", "42"))
+LABEL_MODEL_DESIGN_K = 10
+
+# Zero-shot fallback (classifier.py) - used only when a label has too few examples to train
+SEMANTIC_MATCH_THRESHOLD = float(os.getenv("SEMANTIC_MATCH_THRESHOLD", "0.22"))
 SUBJECT_WEIGHT = float(os.getenv("SUBJECT_WEIGHT", "0.60"))
 BODY_WEIGHT = float(os.getenv("BODY_WEIGHT", "0.40"))
-
-# Dynamic Metadata & Pragmatic State Projection
 PROMOTIONAL_AFFINITY_BASELINE = float(os.getenv("PROMO_AFFINITY_BASELINE", "0.35"))
 METADATA_PROMO_WEIGHT = float(os.getenv("METADATA_PROMO_WEIGHT", "0.06"))
 SOLICITATION_PENALTY_WEIGHT = float(os.getenv("SOLICITATION_PENALTY_WEIGHT", "0.06"))
 ANCHOR_MASK_THRESHOLD = float(os.getenv("ANCHOR_MASK_THRESHOLD", "0.45"))
-
-# Universal Negative Semantic Anchors
 NEGATIVE_NOISE_FLOOR = float(os.getenv("NEGATIVE_NOISE_FLOOR", "0.42"))
 NEGATIVE_MARGIN = float(os.getenv("NEGATIVE_MARGIN", "0.08"))
 DEFAULT_BATCH_SIZE = int(os.getenv("DEFAULT_BATCH_SIZE", "6"))
