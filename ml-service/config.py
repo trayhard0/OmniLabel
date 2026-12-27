@@ -18,8 +18,10 @@ LABEL_MODEL_MAX_ITER = int(os.getenv("LABEL_MODEL_MAX_ITER", "1000"))
 LABEL_MODEL_SEED = int(os.getenv("LABEL_MODEL_SEED", "42"))
 LABEL_MODEL_DESIGN_K = 10
 
-# Zero-shot fallback (classifier.py) - used only when a label has too few examples to train
-SEMANTIC_MATCH_THRESHOLD = float(os.getenv("SEMANTIC_MATCH_THRESHOLD", "0.22"))
+# Zero-shot fallback (classifier.py) - used only when a label has too few examples to train.
+# Raised from 0.22 -> 0.34 from frozen benchmark sweep
+# frozen250 FP 191->52 (P 0.454->0.609), frozen1000 FP 1600->147 (P 0.285->0.690).
+SEMANTIC_MATCH_THRESHOLD = float(os.getenv("SEMANTIC_MATCH_THRESHOLD", "0.34"))
 SUBJECT_WEIGHT = float(os.getenv("SUBJECT_WEIGHT", "0.60"))
 BODY_WEIGHT = float(os.getenv("BODY_WEIGHT", "0.40"))
 PROMOTIONAL_AFFINITY_BASELINE = float(os.getenv("PROMO_AFFINITY_BASELINE", "0.35"))
