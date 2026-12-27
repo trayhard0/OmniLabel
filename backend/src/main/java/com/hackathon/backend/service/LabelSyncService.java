@@ -14,6 +14,8 @@ import com.hackathon.backend.repository.SmartLabelRepository;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -55,6 +57,12 @@ public class LabelSyncService {
         this.ignoredEmailRepository = ignoredEmailRepository;
     }
 
+    public static final int DESIGN_K = 10;
+    public static final int CLIFF_TARGET = 40;
+    private static final int MIN_SAMPLED_NEGATIVES = 20;
+    private static final int NEG_PER_POS_RATIO = 5;
+    private static final int SYNC_DIFF_MAX_CHECK = 30;
+
     @PostConstruct
     public void warmupCache() {
         try {
@@ -70,6 +78,179 @@ public class LabelSyncService {
         } catch (Exception e) {
             log.warn("Cache warm-up exception: {}", e.getMessage());
         }
+    }
+
+    /**
+     * Startup re-warm: asynchronously retrain all labels that already have enough
+     * examples/confirmations so ml-service restarts never leave labels untrained.
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    public void rewarmTrainedModelsAsync() {
+        GMAIL_TAGGING_POOL.submit(() -> {
+            try {
+                List<SmartLabel> labels = smartLabelRepository.findAll();
+                for (SmartLabel label : labels) {
+                    try {
+                        if (getPositiveCount(label.getId()) > 0) {
+                            retrainLabel(label.getId());
+                        }
+                    } catch (Exception e) {
+                        log.debug("Startup re-warm skipped for '{}': {}", label.getName(), e.getMessage());
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("Startup re-warm exception: {}", e.getMessage());
+            }
+        });
+    }
+
+    public long getPositiveCount(Long labelId) {
+        return labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(labelId).stream()
+                .filter(le -> le.isExample() || le.isUserCorrected())
+                .count();
+    }
+
+    public long getExampleCount(Long labelId) {
+        return labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(labelId).stream()
+                .filter(LabeledEmail::isExample)
+                .count();
+    }
+
+    public long getConfirmedCount(Long labelId) {
+        return labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(labelId).stream()
+                .filter(le -> le.isUserCorrected() && !le.isExample())
+                .count();
+    }
+
+    public long getUnlabelCount(Long labelId) {
+        return ignoredEmailRepository.findBySmartLabelId(labelId).size();
+    }
+
+    public boolean usesTrainedModel(Long labelId) {
+        return getPositiveCount(labelId) > 0;
+    }
+
+    /**
+     * Build a DB-backed training set owned by the backend DB and train the label model:
+     *   - Positives: user-picked seed examples + explicit confirmations.
+     *   - Negatives:
+     *       1) Explicit unlabels (IgnoredEmail rows, from UI or Gmail sync-diff).
+     *       2) Deterministic sampled non-matches from CachedEmail (up to max(20, 5*pos))
+     *          that are NOT positives, NOT ignored, and NOT currently labeled for this label.
+     *          Deleted/trashed Gmail messages are NEVER added as negatives.
+     */
+    @Transactional
+    public boolean retrainLabel(Long labelId) {
+        SmartLabel label = smartLabelRepository.findById(labelId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
+
+        List<LabeledEmail> allLabelEmails = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(labelId);
+        Set<String> currentLabelIds = allLabelEmails.stream().map(LabeledEmail::getId).collect(Collectors.toSet());
+
+        List<MlClient.EmailBatchItem> positives = allLabelEmails.stream()
+                .filter(le -> le.isExample() || le.isUserCorrected())
+                .map(le -> new MlClient.EmailBatchItem(le.getId(), safe(le.getSender()), safe(le.getSubject()), safe(le.getSnippet()), false))
+                .toList();
+
+        if (positives.isEmpty()) {
+            log.debug("Skipping retrain for '{}': no positive examples/confirmations yet", label.getName());
+            return false;
+        }
+
+        Set<String> ignoredIds = ignoredEmailRepository.findBySmartLabelId(labelId).stream()
+                .map(IgnoredEmail::getEmailId)
+                .collect(Collectors.toSet());
+
+        List<MlClient.EmailBatchItem> negatives = new ArrayList<>();
+        Set<String> addedNegIds = new HashSet<>();
+
+        // 1. Explicit hard negatives (user unlabels)
+        for (String igId : ignoredIds) {
+            cachedEmailRepository.findById(igId).ifPresent(ce -> {
+                if (addedNegIds.add(ce.getId())) {
+                    negatives.add(toBatchItem(ce));
+                }
+            });
+        }
+
+        // 2. Deterministic sampled non-matches from CachedEmail
+        int targetSample = Math.max(MIN_SAMPLED_NEGATIVES, positives.size() * NEG_PER_POS_RATIO);
+        List<CachedEmail> pool = cachedEmailRepository.findAll().stream()
+                .filter(ce -> !currentLabelIds.contains(ce.getId()) && !addedNegIds.contains(ce.getId()))
+                .collect(Collectors.toCollection(ArrayList::new));
+        Collections.shuffle(pool, new Random(42L + labelId));
+        for (CachedEmail ce : pool) {
+            if (negatives.size() >= ignoredIds.size() + targetSample) {
+                break;
+            }
+            if (addedNegIds.add(ce.getId())) {
+                negatives.add(toBatchItem(ce));
+            }
+        }
+
+        if (negatives.isEmpty()) {
+            log.debug("Skipping retrain for '{}': no negative emails in cache yet", label.getName());
+            return false;
+        }
+
+        int nextVersion = label.getModelVersion() + 1;
+        MlClient.TrainLabelResponse resp = mlClient.trainLabel(label.getSlug(), positives, negatives, nextVersion);
+        if (resp.applied()) {
+            label.setModelVersion(resp.version());
+            label.setLastTrainedAt(Instant.now());
+            smartLabelRepository.save(label);
+            log.info("Trained label '{}' v{} ({} pos, {} neg, {}ms)",
+                    label.getName(), resp.version(), resp.positives(), resp.negatives(), resp.train_ms());
+        }
+        return resp.applied();
+    }
+
+    /**
+     * Detect user unlabels performed directly inside Gmail by inspecting existing labeled
+     * messages. Deleted (404) or trashed messages yield NO signal and are never added to
+     * IgnoredEmail. Returns true if any unlabel was recorded (caller should retrain).
+     */
+    private boolean reconcileGmailUnlabels(SmartLabel label) {
+        String gmailLabelId = gmailClient.findLabelId(label.getGmailLabelName());
+        if (gmailLabelId == null) {
+            return false;
+        }
+        List<LabeledEmail> existing = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(label.getId());
+        int checked = 0;
+        boolean changed = false;
+        for (LabeledEmail le : existing) {
+            if (checked >= SYNC_DIFF_MAX_CHECK) break;
+            if (le.isExample()) continue;
+            checked++;
+            Optional<List<String>> currentLabelsOpt = gmailClient.getMessageLabelIds(le.getId());
+            if (currentLabelsOpt.isEmpty()) {
+                // Deleted (404) or trashed -> NO negative signal
+                continue;
+            }
+            if (!currentLabelsOpt.get().contains(gmailLabelId)) {
+                if (!ignoredEmailRepository.existsByEmailIdAndSmartLabelId(le.getId(), label.getId())) {
+                    ignoredEmailRepository.save(new IgnoredEmail(le.getId(), label.getId()));
+                }
+                labeledEmailRepository.delete(le);
+                changed = true;
+                log.info("Sync-diff detected Gmail unlabel for {} under '{}'", le.getId(), label.getName());
+            }
+        }
+        return changed;
+    }
+
+    private static MlClient.EmailBatchItem toBatchItem(CachedEmail ce) {
+        return new MlClient.EmailBatchItem(
+                ce.getId(),
+                safe(ce.getSender()),
+                safe(ce.getSubject()),
+                safe(ce.getSnippet()),
+                Boolean.TRUE.equals(ce.getIsPromotional())
+        );
+    }
+
+    private static String safe(String s) {
+        return s != null ? s : "";
     }
 
     public SyncResultDto syncLabel(Long labelId, int max) {
@@ -92,16 +273,31 @@ public class LabelSyncService {
         int currentTotalMatched = (int) existingCount;
 
         // Collect all IDs untagged by user for this label so they are NEVER re-added
-        Set<String> ignoredIds = ignoredEmailRepository.findBySmartLabelId(label.getId()).stream()
-                .map(IgnoredEmail::getEmailId)
-                .collect(Collectors.toSet());
+        final Set<String> ignoredIds = new HashSet<>(
+                ignoredEmailRepository.findBySmartLabelId(label.getId()).stream()
+                        .map(IgnoredEmail::getEmailId)
+                        .collect(Collectors.toSet())
+        );
 
         // Ensure the label is created in Gmail now that the user has triggered a sync
         String gmailLabelName = label.getGmailLabelName();
         try {
             gmailClient.ensureLabelExists(gmailLabelName);
+            // Detect any manual unlabels done directly inside Gmail (delete/trash = no signal)
+            if (reconcileGmailUnlabels(label)) {
+                ignoredIds.clear();
+                ignoredEmailRepository.findBySmartLabelId(label.getId())
+                        .forEach(ie -> ignoredIds.add(ie.getEmailId()));
+                existingCount = labeledEmailRepository.countBySmartLabelId(label.getId());
+                currentTotalMatched = (int) existingCount;
+                try {
+                    retrainLabel(label.getId());
+                } catch (Exception re) {
+                    log.warn("Retrain after sync-diff failed for '{}': {}", label.getName(), re.getMessage());
+                }
+            }
         } catch (Exception e) {
-            log.warn("Failed to ensure Gmail label '{}' on sync: {}", gmailLabelName, e.getMessage());
+            log.warn("Failed to ensure/reconcile Gmail label '{}' on sync: {}", gmailLabelName, e.getMessage());
         }
 
         // Emit instant "init" event so the drawer appears on the frontend with 0 delay!
@@ -143,29 +339,60 @@ public class LabelSyncService {
                         .map(d -> new MlClient.EmailBatchItem(d.id(), d.from(), d.subject(), d.snippet(), d.isPromotional()))
                         .toList();
 
-                List<MlClient.BatchItemResult> results = mlClient.classifyBatch(
-                        label.getSlug(),
-                        label.getPrompt(),
-                        items
-                );
+                boolean useTrained = usesTrainedModel(label.getId());
+                Map<String, Boolean> matchMap = new HashMap<>();
+                Map<String, Double> scoreMap = new HashMap<>();
+                Map<String, String> detailMap = new HashMap<>();
+                double batchLatencyMs = 0.0;
+                String auditSource = useTrained ? "label-lr" : "zero-shot";
 
-                Map<String, MlClient.BatchItemResult> resultMap = results.stream()
-                        .collect(Collectors.toMap(
-                                MlClient.BatchItemResult::id,
-                                r -> r,
-                                (existing, replacement) -> existing
-                        ));
+                if (useTrained) {
+                    MlClient.TrainedClassifyResponse tResp;
+                    try {
+                        tResp = mlClient.classifyTrained(label.getSlug(), items);
+                    } catch (MlClient.LabelNotTrainedException nte) {
+                        // HTTP 404 recovery: retrain from DB and retry once
+                        log.info("404 from ml-service for '{}'; retraining from DB...", label.getSlug());
+                        boolean trained = retrainLabel(label.getId());
+                        tResp = trained ? mlClient.classifyTrained(label.getSlug(), items) : null;
+                    }
+                    if (tResp != null && tResp.results() != null) {
+                        batchLatencyMs = tResp.embed_and_score_ms();
+                        for (MlClient.TrainedItemResult r : tResp.results()) {
+                            matchMap.put(r.id(), r.is_match());
+                            scoreMap.put(r.id(), r.score());
+                            detailMap.put(r.id(), String.format("Score: %.3f (thr %.2f)", r.score(), tResp.threshold_used()));
+                        }
+                    } else {
+                        useTrained = false;
+                        auditSource = "zero-shot";
+                    }
+                }
+
+                if (!useTrained) {
+                    MlClient.BatchClassifyResponse zResp = mlClient.classifyBatchWithTiming(
+                            label.getSlug(),
+                            label.getPrompt(),
+                            items
+                    );
+                    batchLatencyMs = zResp.embed_and_score_ms();
+                    for (MlClient.BatchItemResult r : zResp.results()) {
+                        matchMap.put(r.id(), r.is_match());
+                        scoreMap.put(r.id(), r.effective_score());
+                        detailMap.put(r.id(), r.is_noise()
+                                ? "Filtered (negative anchor)"
+                                : String.format("Sim: %.3f", r.effective_score()));
+                    }
+                }
+
+                double itemLatency = batchToProcess.isEmpty() ? 0.0
+                        : Math.round((batchLatencyMs / batchToProcess.size()) * 10.0) / 10.0;
 
                 for (EmailDto dto : batchToProcess) {
                     if (isCancelled.getAsBoolean()) break;
                     evaluated[0]++;
-                    MlClient.BatchItemResult res = resultMap.get(dto.id());
-                    boolean isMatch = res != null && res.is_match();
-                    double conf = res != null && res.confidence() > 0 ? res.confidence() : (isMatch ? 0.95 : 0.10);
-                    double itemLatency = res != null && res.latency_ms() > 0 ? res.latency_ms() : 1.0;
-                    String auditSource = (res != null && res.source() != null && !res.source().isBlank())
-                            ? res.source()
-                            : "sentence-transformer";
+                    boolean isMatch = Boolean.TRUE.equals(matchMap.get(dto.id()));
+                    double score = scoreMap.getOrDefault(dto.id(), 0.0);
 
                     Instant emailTimestamp = dto.internalDate() > 0
                             ? Instant.ofEpochMilli(dto.internalDate())
@@ -186,7 +413,7 @@ public class LabelSyncService {
                                 dto.subject(),
                                 dto.snippet(),
                                 emailTimestamp,
-                                (float) conf,
+                                (float) score,
                                 auditSource
                         );
                         labeledEmailRepository.save(record);
@@ -195,9 +422,7 @@ public class LabelSyncService {
                         newlyMatchedIds.add(dto.id());
                     }
 
-                    String detailText = (res != null && res.is_noise())
-                            ? "Filtered (Promotional/Marketing Noise)"
-                            : "Confidence: " + Math.round(conf * 100) + "%";
+                    String detailText = detailMap.getOrDefault(dto.id(), "");
 
                     auditList.add(new com.hackathon.backend.dto.EmailAuditDto(
                             dto.id(),
@@ -205,7 +430,7 @@ public class LabelSyncService {
                             dto.subject(),
                             isMatch,
                             itemLatency,
-                            conf,
+                            score,
                             auditSource,
                             detailText
                     ));
@@ -220,7 +445,7 @@ public class LabelSyncService {
                                 dto.from(),
                                 isMatch,
                                 itemLatency,
-                                conf,
+                                score,
                                 auditSource,
                                 null
                         ));
@@ -449,8 +674,64 @@ public class LabelSyncService {
 
         // 3. Remove from database
         labeledEmailRepository.delete(email);
+        labeledEmailRepository.flush();
+
+        // 4. Retrain label model with the new explicit negative
+        try {
+            retrainLabel(labelId);
+        } catch (Exception e) {
+            log.warn("Retrain after untag failed for label '{}': {}", label.getName(), e.getMessage());
+        }
 
         log.info("Untagged email {} from label {} and recorded negative feedback", messageId, label.getName());
+    }
+
+    @Transactional
+    public LabeledEmail confirmEmail(Long labelId, String messageId) {
+        SmartLabel label = smartLabelRepository.findById(labelId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
+        LabeledEmail email = labeledEmailRepository.findByIdAndSmartLabelId(messageId, labelId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Email not found under label: " + messageId));
+        email.setUserCorrected(true);
+        LabeledEmail saved = labeledEmailRepository.saveAndFlush(email);
+        try {
+            retrainLabel(labelId);
+        } catch (Exception e) {
+            log.warn("Retrain after confirm failed for label '{}': {}", label.getName(), e.getMessage());
+        }
+        return saved;
+    }
+
+    @Transactional
+    public void addSeedExamples(Long labelId, List<String> emailIds) {
+        if (emailIds == null || emailIds.isEmpty()) return;
+        SmartLabel label = smartLabelRepository.findById(labelId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
+        for (String id : emailIds) {
+            if (id == null || id.isBlank()) continue;
+            if (labeledEmailRepository.existsByIdAndSmartLabelId(id, labelId)) continue;
+            cachedEmailRepository.findById(id).ifPresent(ce -> {
+                LabeledEmail le = new LabeledEmail(
+                        ce.getId(),
+                        label,
+                        ce.getSender(),
+                        ce.getSubject(),
+                        ce.getSnippet(),
+                        ce.getEmailDate(),
+                        1.0f,
+                        "user-example"
+                );
+                le.setExample(true);
+                le.setUserCorrected(true);
+                labeledEmailRepository.save(le);
+            });
+        }
+        labeledEmailRepository.flush();
+        try {
+            retrainLabel(labelId);
+        } catch (Exception e) {
+            log.warn("Initial train after seed examples failed for '{}': {}", label.getName(), e.getMessage());
+        }
     }
 
     @Transactional

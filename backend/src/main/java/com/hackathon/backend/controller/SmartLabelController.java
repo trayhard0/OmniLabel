@@ -95,6 +95,10 @@ public class SmartLabelController {
         // Note: Gmail label is created lazily on the first sync, not during category creation
         SmartLabel label = new SmartLabel(slug, trimmedName, trimmedName, icon, prompt, query);
         SmartLabel saved = smartLabelRepository.save(label);
+        if (req.exampleEmailIds() != null && !req.exampleEmailIds().isEmpty()) {
+            labelSyncService.addSeedExamples(saved.getId(), req.exampleEmailIds());
+            saved = smartLabelRepository.findById(saved.getId()).orElse(saved);
+        }
         return toDto(saved);
     }
 
@@ -218,9 +222,56 @@ public class SmartLabelController {
                         e.getConfidence(),
                         e.getClassificationSource(),
                         e.isUserCorrected(),
+                        e.isExample(),
                         e.getLabeledAt()
                 ))
                 .collect(Collectors.toList());
+    }
+
+    @PostMapping("/{id}/emails/{messageId}/confirm")
+    public LabeledEmailDto confirmEmail(@PathVariable Long id, @PathVariable String messageId) {
+        LabeledEmail e = labelSyncService.confirmEmail(id, messageId);
+        return new LabeledEmailDto(
+                e.getId(),
+                id,
+                e.getSender(),
+                e.getSubject(),
+                e.getSnippet(),
+                e.getEmailDate(),
+                e.getConfidence(),
+                e.getClassificationSource(),
+                e.isUserCorrected(),
+                e.isExample(),
+                e.getLabeledAt()
+        );
+    }
+
+    @GetMapping("/{id}/training-stats")
+    @Transactional(readOnly = true)
+    public com.hackathon.backend.dto.TrainingStatsDto getTrainingStats(@PathVariable Long id) {
+        SmartLabel label = smartLabelRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + id));
+        long ex = labelSyncService.getExampleCount(id);
+        long conf = labelSyncService.getConfirmedCount(id);
+        long totalPos = ex + conf;
+        long unl = labelSyncService.getUnlabelCount(id);
+        return new com.hackathon.backend.dto.TrainingStatsDto(
+                id,
+                label.getModelVersion(),
+                label.getLastTrainedAt(),
+                ex,
+                conf,
+                totalPos,
+                unl,
+                LabelSyncService.DESIGN_K,
+                LabelSyncService.CLIFF_TARGET,
+                totalPos > 0
+        );
+    }
+
+    @PostMapping("/{id}/retrain")
+    public boolean retrainLabel(@PathVariable Long id) {
+        return labelSyncService.retrainLabel(id);
     }
 
     @PostMapping("/{id}/sync")
@@ -287,6 +338,10 @@ public class SmartLabelController {
 
     private SmartLabelDto toDto(SmartLabel l) {
         long count = labeledEmailRepository.countBySmartLabelId(l.getId());
+        long ex = labelSyncService.getExampleCount(l.getId());
+        long conf = labelSyncService.getConfirmedCount(l.getId());
+        long totalPos = ex + conf;
+        long unl = labelSyncService.getUnlabelCount(l.getId());
         return new SmartLabelDto(
                 l.getId(),
                 l.getSlug(),
@@ -296,6 +351,14 @@ public class SmartLabelController {
                 l.getPrompt(),
                 l.getGmailQuery(),
                 count,
+                l.getModelVersion(),
+                totalPos,
+                ex,
+                conf,
+                unl,
+                LabelSyncService.CLIFF_TARGET,
+                LabelSyncService.DESIGN_K,
+                totalPos > 0,
                 l.getCreatedAt()
         );
     }

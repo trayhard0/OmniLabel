@@ -492,6 +492,37 @@ public class GmailClient {
     }
 
     /**
+     * Returns current Gmail labelIds for a message, or Optional.empty() if the message
+     * was deleted (404), is in TRASH, or cannot be checked. Used by sync-diff so
+     * deleting an email NEVER counts as negative feedback.
+     */
+    public Optional<List<String>> getMessageLabelIds(String messageId) {
+        try {
+            paceRequest();
+            Message msg = getGmail().users().messages().get("me", messageId)
+                    .setFormat("minimal")
+                    .execute();
+            List<String> ids = msg.getLabelIds();
+            if (ids == null) {
+                return Optional.empty();
+            }
+            if (ids.contains("TRASH")) {
+                return Optional.empty(); // Delete/trash is NOT negative feedback
+            }
+            return Optional.of(ids);
+        } catch (com.google.api.client.googleapis.json.GoogleJsonResponseException ge) {
+            if (ge.getStatusCode() == 404) {
+                return Optional.empty();
+            }
+            log.debug("Failed to inspect labelIds for {}: {}", messageId, ge.getMessage());
+            return Optional.empty();
+        } catch (Exception e) {
+            log.debug("Failed to inspect labelIds for {}: {}", messageId, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
      * Batch adds a label to multiple messages with chunking and resilient labelId recovery.
      */
     public void batchAddLabel(List<String> messageIds, String labelName) {

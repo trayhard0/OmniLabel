@@ -14,6 +14,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class MlClient {
@@ -27,12 +28,11 @@ public class MlClient {
     @Value("${ml.service.url:http://localhost:8000}")
     private String mlServiceUrl;
 
-    public record ClassifyResponse(
-            boolean is_match,
-            float confidence,
-            String source,
-            int latency_ms
-    ) {}
+    public static class LabelNotTrainedException extends RuntimeException {
+        public LabelNotTrainedException(String labelId) {
+            super("Label not trained in ML service: " + labelId);
+        }
+    }
 
     public record EmailBatchItem(
             String id,
@@ -50,64 +50,137 @@ public class MlClient {
     public record BatchItemResult(
             String id,
             boolean is_match,
-            float confidence,
-            String source,
-            double latency_ms,
+            double effective_score,
             double raw_similarity,
             double negative_similarity,
-            boolean is_noise,
-            double promo_affinity,
-            double state_bias
-    ) {
-        public BatchItemResult(String id, boolean is_match, float confidence, String source,
-                               double latency_ms, double raw_similarity, double negative_similarity, boolean is_noise) {
-            this(id, is_match, confidence, source, latency_ms, raw_similarity, negative_similarity, is_noise, 0.0, 0.0);
-        }
-    }
+            boolean is_noise
+    ) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record BatchClassifyResponse(
             List<BatchItemResult> results,
-            int batch_latency_ms,
-            int batch_size
+            int batch_size,
+            double embed_and_score_ms
     ) {}
 
-    public ClassifyResponse classify(String labelId, String categoryPrompt, String sender, String subject, String snippet) {
-        return classify(labelId, categoryPrompt, sender, subject, snippet, false);
-    }
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record TrainLabelResponse(
+            String label_id,
+            int version,
+            boolean applied,
+            int positives,
+            int negatives,
+            double train_ms
+    ) {}
 
-    public ClassifyResponse classify(String labelId, String categoryPrompt, String sender, String subject, String snippet, boolean isPromotional) {
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record TrainedItemResult(
+            String id,
+            boolean is_match,
+            double score
+    ) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record TrainedClassifyResponse(
+            String label_id,
+            int version,
+            List<TrainedItemResult> results,
+            int batch_size,
+            double threshold_used,
+            double embed_and_score_ms
+    ) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record MultiLabelClassifyResponse(
+            Map<String, List<TrainedItemResult>> results_by_label,
+            List<String> missing_label_ids,
+            int batch_size,
+            double threshold_used,
+            double embed_and_score_ms
+    ) {}
+
+    public TrainLabelResponse trainLabel(
+            String labelId,
+            List<EmailBatchItem> positives,
+            List<EmailBatchItem> negatives,
+            int version
+    ) {
         try {
-            var payload = MAPPER.writeValueAsString(new ClassifyPayload(
-                    labelId != null ? labelId : "",
-                    categoryPrompt != null ? categoryPrompt : "",
-                    sender != null ? sender : "",
-                    subject != null ? subject : "",
-                    snippet != null ? snippet : "",
-                    isPromotional
+            var payload = MAPPER.writeValueAsString(new TrainLabelPayload(
+                    labelId, positives, negatives, version
             ));
-
             HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(mlServiceUrl + "/classify"))
+                    .uri(URI.create(mlServiceUrl + "/train-label"))
                     .header("Content-Type", "application/json")
                     .timeout(Duration.ofSeconds(60))
                     .POST(HttpRequest.BodyPublishers.ofString(payload))
                     .build();
-
             HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() == 200) {
-                return MAPPER.readValue(resp.body(), ClassifyResponse.class);
+                return MAPPER.readValue(resp.body(), TrainLabelResponse.class);
             }
-            log.warn("ML service classify returned HTTP {}: {}", resp.statusCode(), resp.body());
+            throw new IllegalStateException("ML service train-label returned HTTP " + resp.statusCode() + ": " + resp.body());
+        } catch (RuntimeException re) {
+            throw re;
         } catch (Exception e) {
-            log.warn("ML service classify failed ({}), falling back to false", e.getMessage());
+            throw new IllegalStateException("ML service train-label failed: " + e.getMessage(), e);
         }
-        return new ClassifyResponse(false, 0.0f, "fallback-error", 0);
     }
 
-    public List<BatchItemResult> classifyBatch(String labelId, String categoryPrompt, List<EmailBatchItem> items) {
+    public TrainedClassifyResponse classifyTrained(String labelId, List<EmailBatchItem> items) {
         if (items == null || items.isEmpty()) {
-            return Collections.emptyList();
+            return new TrainedClassifyResponse(labelId, 0, Collections.emptyList(), 0, 0.0, 0.0);
+        }
+        try {
+            var payload = MAPPER.writeValueAsString(new TrainedClassifyPayload(labelId, items));
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(mlServiceUrl + "/classify-trained"))
+                    .header("Content-Type", "application/json")
+                    .timeout(Duration.ofSeconds(60))
+                    .POST(HttpRequest.BodyPublishers.ofString(payload))
+                    .build();
+            HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() == 404) {
+                throw new LabelNotTrainedException(labelId);
+            }
+            if (resp.statusCode() == 200) {
+                return MAPPER.readValue(resp.body(), TrainedClassifyResponse.class);
+            }
+            throw new IllegalStateException("ML service classify-trained returned HTTP " + resp.statusCode() + ": " + resp.body());
+        } catch (RuntimeException re) {
+            throw re;
+        } catch (Exception e) {
+            throw new IllegalStateException("ML service classify-trained failed: " + e.getMessage(), e);
+        }
+    }
+
+    public MultiLabelClassifyResponse classifyTrainedBatch(List<String> labelIds, List<EmailBatchItem> items) {
+        if (items == null || items.isEmpty() || labelIds == null || labelIds.isEmpty()) {
+            return new MultiLabelClassifyResponse(Collections.emptyMap(), Collections.emptyList(), 0, 0.0, 0.0);
+        }
+        try {
+            var payload = MAPPER.writeValueAsString(new MultiLabelClassifyPayload(labelIds, items));
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(mlServiceUrl + "/classify-trained-batch"))
+                    .header("Content-Type", "application/json")
+                    .timeout(Duration.ofSeconds(60))
+                    .POST(HttpRequest.BodyPublishers.ofString(payload))
+                    .build();
+            HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() == 200) {
+                return MAPPER.readValue(resp.body(), MultiLabelClassifyResponse.class);
+            }
+            throw new IllegalStateException("ML service classify-trained-batch returned HTTP " + resp.statusCode() + ": " + resp.body());
+        } catch (RuntimeException re) {
+            throw re;
+        } catch (Exception e) {
+            throw new IllegalStateException("ML service classify-trained-batch failed: " + e.getMessage(), e);
+        }
+    }
+
+    public BatchClassifyResponse classifyBatchWithTiming(String labelId, String categoryPrompt, List<EmailBatchItem> items) {
+        if (items == null || items.isEmpty()) {
+            return new BatchClassifyResponse(Collections.emptyList(), 0, 0.0);
         }
         try {
             var payload = MAPPER.writeValueAsString(new BatchClassifyPayload(
@@ -115,31 +188,32 @@ public class MlClient {
                     categoryPrompt != null ? categoryPrompt : "",
                     items
             ));
-
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(mlServiceUrl + "/classify-batch"))
                     .header("Content-Type", "application/json")
                     .timeout(Duration.ofSeconds(60))
                     .POST(HttpRequest.BodyPublishers.ofString(payload))
                     .build();
-
             HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() == 200) {
-                BatchClassifyResponse batchResp = MAPPER.readValue(resp.body(), BatchClassifyResponse.class);
-                if (batchResp.results() != null) {
-                    return batchResp.results();
-                }
+                return MAPPER.readValue(resp.body(), BatchClassifyResponse.class);
             }
             log.warn("ML service classify-batch returned HTTP {}: {}", resp.statusCode(), resp.body());
         } catch (Exception e) {
-            log.warn("ML service classify-batch failed ({}), falling back to defaults: {}", e.getMessage(), e);
+            log.warn("ML service classify-batch failed ({})", e.getMessage());
         }
-
-        return items.stream()
-                .map(it -> new BatchItemResult(it.id(), false, 0.0f, "fallback-error", 0.0, 0.0, 0.0, false))
+        List<BatchItemResult> fallback = items.stream()
+                .map(it -> new BatchItemResult(it.id(), false, 0.0, 0.0, 0.0, false))
                 .toList();
+        return new BatchClassifyResponse(fallback, 0, 0.0);
     }
 
-    private record ClassifyPayload(String label_id, String category_prompt, String sender, String subject, String snippet, boolean is_promotional) {}
+    public List<BatchItemResult> classifyBatch(String labelId, String categoryPrompt, List<EmailBatchItem> items) {
+        return classifyBatchWithTiming(labelId, categoryPrompt, items).results();
+    }
+
     private record BatchClassifyPayload(String label_id, String category_prompt, List<EmailBatchItem> emails) {}
+    private record TrainLabelPayload(String label_id, List<EmailBatchItem> positives, List<EmailBatchItem> negatives, int version) {}
+    private record TrainedClassifyPayload(String label_id, List<EmailBatchItem> emails) {}
+    private record MultiLabelClassifyPayload(List<String> label_ids, List<EmailBatchItem> emails) {}
 }

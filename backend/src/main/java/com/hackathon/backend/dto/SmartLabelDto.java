@@ -11,5 +11,13 @@ public record SmartLabelDto(
         String prompt,
         String gmailQuery,
         long emailCount,
+        int modelVersion,
+        long positiveCount,
+        long exampleCount,
+        long confirmedCount,
+        long unlabelCount,
+        int cliffTarget,
+        int designK,
+        boolean usesTrainedModel,
         Instant createdAt
 ) {}

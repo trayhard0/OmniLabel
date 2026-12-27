@@ -12,6 +12,6 @@ public record LabeledEmailDto(
         float confidence,
         String classificationSource,
         boolean isUserCorrected,
+        boolean isExample,
         Instant labeledAt
 ) {}
-
