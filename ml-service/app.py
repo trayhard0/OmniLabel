@@ -100,7 +100,10 @@ class BatchClassifyResponse(BaseModel):
 class TrainLabelRequest(BaseModel):
     label_id: str
     positives: List[EmailItem]
-    negatives: List[EmailItem]
+    negatives: List[EmailItem] = Field(default_factory=list)
+    explicit_negatives: List[EmailItem] = Field(default_factory=list)
+    sampled_negatives: List[EmailItem] = Field(default_factory=list)
+    other_label_examples: List[EmailItem] = Field(default_factory=list)
     version: int = 1
 
 
@@ -111,6 +114,11 @@ class TrainLabelResponse(BaseModel):
     positives: int
     negatives: int
     train_ms: float
+    explicit_negatives_kept: int = 0
+    sampled_negatives_kept: int = 0
+    sampled_negatives_dropped: int = 0
+    other_label_negatives_added: int = 0
+    other_label_negatives_dropped: int = 0
 
 
 class TrainedItemResult(BaseModel):
@@ -202,7 +210,9 @@ def train_label(req: TrainLabelRequest):
     label_id = req.label_id.strip()
     if not label_id:
         raise HTTPException(status_code=400, detail="label_id must not be blank")
-    if not req.positives or not req.negatives:
+    if not req.positives or not (
+        req.negatives or req.explicit_negatives or req.sampled_negatives or req.other_label_examples
+    ):
         raise HTTPException(
             status_code=400,
             detail="at least one positive and one negative example are required",
@@ -212,6 +222,7 @@ def train_label(req: TrainLabelRequest):
     with _store_lock:
         existing = _trained.get(label_id)
         if existing is not None and req.version < existing.version:
+            st = existing.negative_stats
             return TrainLabelResponse(
                 label_id=label_id,
                 version=existing.version,
@@ -219,14 +230,22 @@ def train_label(req: TrainLabelRequest):
                 positives=existing.positive_count,
                 negatives=existing.negative_count,
                 train_ms=0.0,
+                explicit_negatives_kept=st.get("explicit_negatives_kept", 0),
+                sampled_negatives_kept=st.get("sampled_negatives_kept", 0),
+                sampled_negatives_dropped=st.get("sampled_negatives_dropped", 0),
+                other_label_negatives_added=st.get("other_label_negatives_added", 0),
+                other_label_negatives_dropped=st.get("other_label_negatives_dropped", 0),
             )
 
     t0 = time.perf_counter()
     try:
         model = label_model.LabelModel(version=req.version).train(
             [e.model_dump() for e in req.positives],
-            [e.model_dump() for e in req.negatives],
+            negatives=[e.model_dump() for e in req.negatives],
             version=req.version,
+            explicit_negatives=[e.model_dump() for e in req.explicit_negatives],
+            sampled_negatives=[e.model_dump() for e in req.sampled_negatives],
+            other_label_examples=[e.model_dump() for e in req.other_label_examples],
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -235,6 +254,7 @@ def train_label(req: TrainLabelRequest):
     with _store_lock:
         current = _trained.get(label_id)
         if current is not None and req.version < current.version:
+            st = current.negative_stats
             return TrainLabelResponse(
                 label_id=label_id,
                 version=current.version,
@@ -242,9 +262,15 @@ def train_label(req: TrainLabelRequest):
                 positives=current.positive_count,
                 negatives=current.negative_count,
                 train_ms=elapsed_ms,
+                explicit_negatives_kept=st.get("explicit_negatives_kept", 0),
+                sampled_negatives_kept=st.get("sampled_negatives_kept", 0),
+                sampled_negatives_dropped=st.get("sampled_negatives_dropped", 0),
+                other_label_negatives_added=st.get("other_label_negatives_added", 0),
+                other_label_negatives_dropped=st.get("other_label_negatives_dropped", 0),
             )
         _trained[label_id] = model
 
+    st = model.negative_stats
     return TrainLabelResponse(
         label_id=label_id,
         version=model.version,
@@ -252,6 +278,11 @@ def train_label(req: TrainLabelRequest):
         positives=model.positive_count,
         negatives=model.negative_count,
         train_ms=elapsed_ms,
+        explicit_negatives_kept=st.get("explicit_negatives_kept", 0),
+        sampled_negatives_kept=st.get("sampled_negatives_kept", 0),
+        sampled_negatives_dropped=st.get("sampled_negatives_dropped", 0),
+        other_label_negatives_added=st.get("other_label_negatives_added", 0),
+        other_label_negatives_dropped=st.get("other_label_negatives_dropped", 0),
     )
 
 

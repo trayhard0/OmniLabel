@@ -59,8 +59,7 @@ public class LabelSyncService {
 
     public static final int DESIGN_K = 10;
     public static final int CLIFF_TARGET = 40;
-    private static final int MIN_SAMPLED_NEGATIVES = 20;
-    private static final int NEG_PER_POS_RATIO = 5;
+    private static final int SAMPLED_NEG_TARGET = 200;
     private static final int SYNC_DIFF_MAX_CHECK = 30;
 
     @PostConstruct
@@ -131,13 +130,13 @@ public class LabelSyncService {
     }
 
     /**
-     * Build a DB-backed training set owned by the backend DB and train the label model:
+     * Build a cleaner-negative training set owned by the backend DB:
      *   - Positives: user-picked seed examples + explicit confirmations.
-     *   - Negatives:
-     *       1) Explicit unlabels (IgnoredEmail rows, from UI or Gmail sync-diff).
-     *       2) Deterministic sampled non-matches from CachedEmail (up to max(20, 5*pos))
-     *          that are NOT positives, NOT ignored, and NOT currently labeled for this label.
-     *          Deleted/trashed Gmail messages are NEVER added as negatives.
+     *   - Explicit negatives: IgnoredEmail rows (from UI or Gmail sync-diff) — NEVER filtered by ML service.
+     *   - Sampled negatives: up to 200 deterministic random emails from CachedEmail excluding
+     *     current label emails and explicit ignores (ML service drops cosine > 0.45 to positives).
+     *   - Other-label examples: seed/confirmed positives from OTHER SmartLabels (ML service keeps
+     *     only those with cosine <= 0.75 to guard against cross-label overlap).
      */
     @Transactional
     public boolean retrainLabel(Long labelId) {
@@ -161,46 +160,81 @@ public class LabelSyncService {
                 .map(IgnoredEmail::getEmailId)
                 .collect(Collectors.toSet());
 
-        List<MlClient.EmailBatchItem> negatives = new ArrayList<>();
-        Set<String> addedNegIds = new HashSet<>();
-
-        // 1. Explicit hard negatives (user unlabels)
+        // 1. Explicit hard negatives (user rejections) — NEVER filtered
+        List<MlClient.EmailBatchItem> explicitNegatives = new ArrayList<>();
+        Set<String> explicitIds = new HashSet<>();
         for (String igId : ignoredIds) {
             cachedEmailRepository.findById(igId).ifPresent(ce -> {
-                if (addedNegIds.add(ce.getId())) {
-                    negatives.add(toBatchItem(ce));
+                if (explicitIds.add(ce.getId())) {
+                    explicitNegatives.add(toBatchItem(ce));
                 }
             });
         }
 
-        // 2. Deterministic sampled non-matches from CachedEmail
-        int targetSample = Math.max(MIN_SAMPLED_NEGATIVES, positives.size() * NEG_PER_POS_RATIO);
+        // 2. Deterministic sampled unlabeled negatives (up to 200)
         List<CachedEmail> pool = cachedEmailRepository.findAll().stream()
-                .filter(ce -> !currentLabelIds.contains(ce.getId()) && !addedNegIds.contains(ce.getId()))
+                .filter(ce -> !currentLabelIds.contains(ce.getId()) && !explicitIds.contains(ce.getId()))
                 .collect(Collectors.toCollection(ArrayList::new));
         Collections.shuffle(pool, new Random(42L + labelId));
+        List<MlClient.EmailBatchItem> sampledNegatives = new ArrayList<>();
         for (CachedEmail ce : pool) {
-            if (negatives.size() >= ignoredIds.size() + targetSample) {
+            if (sampledNegatives.size() >= SAMPLED_NEG_TARGET) {
                 break;
             }
-            if (addedNegIds.add(ce.getId())) {
-                negatives.add(toBatchItem(ce));
+            sampledNegatives.add(toBatchItem(ce));
+        }
+
+        // 3. Other labels' seed/confirmed examples (cross-label overlap guarded by cosine <= 0.75 in ml-service)
+        List<MlClient.EmailBatchItem> otherLabelExamples = new ArrayList<>();
+        Set<String> otherIds = new HashSet<>();
+        for (LabeledEmail le : labeledEmailRepository.findAll()) {
+            if (le.getSmartLabel() == null || Objects.equals(le.getSmartLabel().getId(), labelId)) {
+                continue;
+            }
+            if (!(le.isExample() || le.isUserCorrected())) {
+                continue;
+            }
+            if (currentLabelIds.contains(le.getId()) || explicitIds.contains(le.getId())) {
+                continue;
+            }
+            if (otherIds.add(le.getId())) {
+                otherLabelExamples.add(new MlClient.EmailBatchItem(
+                        le.getId(), safe(le.getSender()), safe(le.getSubject()), safe(le.getSnippet()), false
+                ));
             }
         }
 
-        if (negatives.isEmpty()) {
+        if (explicitNegatives.isEmpty() && sampledNegatives.isEmpty() && otherLabelExamples.isEmpty()) {
             log.debug("Skipping retrain for '{}': no negative emails in cache yet", label.getName());
             return false;
         }
 
         int nextVersion = label.getModelVersion() + 1;
-        MlClient.TrainLabelResponse resp = mlClient.trainLabel(label.getSlug(), positives, negatives, nextVersion);
+        MlClient.TrainLabelResponse resp = mlClient.trainLabel(
+                label.getSlug(),
+                positives,
+                explicitNegatives,
+                sampledNegatives,
+                otherLabelExamples,
+                nextVersion
+        );
         if (resp.applied()) {
             label.setModelVersion(resp.version());
             label.setLastTrainedAt(Instant.now());
             smartLabelRepository.save(label);
-            log.info("Trained label '{}' v{} ({} pos, {} neg, {}ms)",
-                    label.getName(), resp.version(), resp.positives(), resp.negatives(), resp.train_ms());
+            log.info(
+                    "Trained label '{}' v{} ({} pos, {} neg [exp={}, smp={}/{} drop, oth=+{} /{} drop], {}ms)",
+                    label.getName(),
+                    resp.version(),
+                    resp.positives(),
+                    resp.negatives(),
+                    resp.explicit_negatives_kept(),
+                    resp.sampled_negatives_kept(),
+                    resp.sampled_negatives_dropped(),
+                    resp.other_label_negatives_added(),
+                    resp.other_label_negatives_dropped(),
+                    resp.train_ms()
+            );
         }
         return resp.applied();
     }

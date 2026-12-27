@@ -7,16 +7,26 @@ BASE_DIR = Path(__file__).resolve().parent
 # Sentence Transformer Configuration
 EMBEDDING_MODEL_NAME = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
 
-# Per-label Logistic Regression (selected on familiar splits under production-realistic
-# sampling across frozen_emails.json + frozen_emails2.json at k=10; sender-disjoint untouched).
-# See ml-service/benchmark/eval_label_model.py for full realistic + ceiling results.
-LABEL_MODEL_FIELD_WEIGHTS = (0.33, 0.33, 0.34)  # sender, subject, snippet
-LABEL_MODEL_C = float(os.getenv("LABEL_MODEL_C", "2.0"))
-LABEL_MODEL_THRESHOLD = float(os.getenv("LABEL_MODEL_THRESHOLD", "0.55"))
+# Per-label Logistic Regression (selected strictly on familiar splits across
+# frozen_emails.json + frozen_emails2.json at k=10 under production-realistic
+# sampling; sender-disjoint reported untouched).
+# See ml-service/benchmark/ablation_study.py and BENCHMARK_REPORT.md for full results.
+LABEL_MODEL_FIELD_WEIGHTS = (0.25, 0.50, 0.25)  # sender, subject, snippet
+LABEL_MODEL_C = float(os.getenv("LABEL_MODEL_C", "8.0"))
+LABEL_MODEL_THRESHOLD = float(os.getenv("LABEL_MODEL_THRESHOLD", "0.45"))
 LABEL_MODEL_CLASS_WEIGHT = os.getenv("LABEL_MODEL_CLASS_WEIGHT", "balanced")
 LABEL_MODEL_MAX_ITER = int(os.getenv("LABEL_MODEL_MAX_ITER", "1000"))
 LABEL_MODEL_SEED = int(os.getenv("LABEL_MODEL_SEED", "42"))
 LABEL_MODEL_DESIGN_K = 10
+
+# Cleaner negative sampling (explicit user rejections are NEVER filtered)
+LABEL_MODEL_SAMPLED_NEG_TARGET = int(os.getenv("LABEL_MODEL_SAMPLED_NEG_TARGET", "200"))
+LABEL_MODEL_NEG_POS_COSINE_CUTOFF = float(os.getenv("LABEL_MODEL_NEG_POS_COSINE_CUTOFF", "0.45"))
+LABEL_MODEL_OTHER_LABEL_COSINE_CUTOFF = float(os.getenv("LABEL_MODEL_OTHER_LABEL_COSINE_CUTOFF", "0.75"))
+
+# Hashed word 1-2gram features appended to weighted dense field embeddings
+LABEL_MODEL_WORD_WEIGHT = float(os.getenv("LABEL_MODEL_WORD_WEIGHT", "0.5"))
+LABEL_MODEL_WORD_N_FEATURES = int(os.getenv("LABEL_MODEL_WORD_N_FEATURES", str(2**15)))
 
 # Zero-shot fallback (classifier.py) - used only when a label has too few examples to train.
 # Raised from 0.22 -> 0.34 from frozen benchmark sweep

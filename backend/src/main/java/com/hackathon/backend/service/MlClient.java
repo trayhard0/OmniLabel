@@ -70,8 +70,17 @@ public class MlClient {
             boolean applied,
             int positives,
             int negatives,
-            double train_ms
-    ) {}
+            double train_ms,
+            int explicit_negatives_kept,
+            int sampled_negatives_kept,
+            int sampled_negatives_dropped,
+            int other_label_negatives_added,
+            int other_label_negatives_dropped
+    ) {
+        public TrainLabelResponse(String label_id, int version, boolean applied, int positives, int negatives, double train_ms) {
+            this(label_id, version, applied, positives, negatives, train_ms, 0, 0, 0, 0, 0);
+        }
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record TrainedItemResult(
@@ -105,9 +114,26 @@ public class MlClient {
             List<EmailBatchItem> negatives,
             int version
     ) {
+        return trainLabel(labelId, positives, negatives, Collections.emptyList(), Collections.emptyList(), version);
+    }
+
+    public TrainLabelResponse trainLabel(
+            String labelId,
+            List<EmailBatchItem> positives,
+            List<EmailBatchItem> explicitNegatives,
+            List<EmailBatchItem> sampledNegatives,
+            List<EmailBatchItem> otherLabelExamples,
+            int version
+    ) {
         try {
             var payload = MAPPER.writeValueAsString(new TrainLabelPayload(
-                    labelId, positives, negatives, version
+                    labelId,
+                    positives,
+                    Collections.emptyList(),
+                    explicitNegatives,
+                    sampledNegatives,
+                    otherLabelExamples,
+                    version
             ));
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(mlServiceUrl + "/train-label"))
@@ -213,7 +239,15 @@ public class MlClient {
     }
 
     private record BatchClassifyPayload(String label_id, String category_prompt, List<EmailBatchItem> emails) {}
-    private record TrainLabelPayload(String label_id, List<EmailBatchItem> positives, List<EmailBatchItem> negatives, int version) {}
+    private record TrainLabelPayload(
+            String label_id,
+            List<EmailBatchItem> positives,
+            List<EmailBatchItem> negatives,
+            List<EmailBatchItem> explicit_negatives,
+            List<EmailBatchItem> sampled_negatives,
+            List<EmailBatchItem> other_label_examples,
+            int version
+    ) {}
     private record TrainedClassifyPayload(String label_id, List<EmailBatchItem> emails) {}
     private record MultiLabelClassifyPayload(List<String> label_ids, List<EmailBatchItem> emails) {}
 }
