@@ -7,11 +7,12 @@ BASE_DIR = Path(__file__).resolve().parent
 # Sentence Transformer Configuration
 EMBEDDING_MODEL_NAME = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
 
-# Per-label Logistic Regression (measured on frozen_emails.json + frozen_emails2.json at k=10)
-# See ml-service/benchmark/eval_label_model.py for full sweep results.
+# Per-label Logistic Regression (selected on familiar splits under production-realistic
+# sampling across frozen_emails.json + frozen_emails2.json at k=10; sender-disjoint untouched).
+# See ml-service/benchmark/eval_label_model.py for full realistic + ceiling results.
 LABEL_MODEL_FIELD_WEIGHTS = (0.33, 0.33, 0.34)  # sender, subject, snippet
-LABEL_MODEL_C = float(os.getenv("LABEL_MODEL_C", "5.0"))
-LABEL_MODEL_THRESHOLD = float(os.getenv("LABEL_MODEL_THRESHOLD", "0.45"))
+LABEL_MODEL_C = float(os.getenv("LABEL_MODEL_C", "2.0"))
+LABEL_MODEL_THRESHOLD = float(os.getenv("LABEL_MODEL_THRESHOLD", "0.55"))
 LABEL_MODEL_CLASS_WEIGHT = os.getenv("LABEL_MODEL_CLASS_WEIGHT", "balanced")
 LABEL_MODEL_MAX_ITER = int(os.getenv("LABEL_MODEL_MAX_ITER", "1000"))
 LABEL_MODEL_SEED = int(os.getenv("LABEL_MODEL_SEED", "42"))

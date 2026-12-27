@@ -4,19 +4,26 @@ Evaluates per-label LogisticRegression on BOTH frozen benchmarks:
   - frozen_emails.json  (250 emails, 7 labels)
   - frozen_emails2.json (1000 emails, 15 labels with optional_labels)
 
-At k=10 maximin diverse positives per label (capped at available tuning positives),
-on BOTH deterministic splits (seed 42, 70/30):
-  - familiar (stratified by rarest positive label)
-  - sender_disjoint (whole sender groups assigned to holdout, zero overlap)
+Two clearly separated evaluation modes (70/30 deterministic splits, seed 42):
+  1. PRODUCTION-REALISTIC [HEADLINE]:
+     - Random k=10 positives per label (capped at available) over 10 seeds (0..9).
+     - Negatives sampled EXACTLY like LabelSyncService.retrainLabel:
+         max(20, 5 * len(pos)) sampled randomly from the tuning pool excluding
+         ONLY the chosen positives (NO ground-truth exclusion; unlabeled true
+         positives can pollute the negative sample, matching production).
+     - Reports mean and min..max range across the 10 seeds.
+  2. CEILING [REFERENCE ONLY]:
+     - Maximin diverse k=10 positives per label.
+     - ALL tuning emails not ground-truth positive for the label as clean negatives.
 
-Negatives used for training: all remaining tuning emails NOT positive for the label
-(uniform sampling, tested at both all-negatives and balanced/fixed ratios).
-Reports:
-  - Hyperparameter sweep: C in [0.1, 0.5, 1.0, 2.0, 5.0, 10.0],
-    class_weight in [None, 'balanced'], global threshold in [0.40..0.85 step 0.05]
-  - Precision-first ranking (micro F0.5, plus FP/FN/P/R/F1)
-  - Per-label breakdown for the selected global config on both benchmarks
-  - Measured per-email latency (embed + predict) on this laptop
+Selection protocol (no sender-disjoint leakage):
+  - Candidate (C, class_weight, global threshold) is selected using FAMILIAR
+    splits only (mean micro F0.5 on frozen250/familiar + frozen1000/familiar)
+    under the production-realistic protocol.
+  - Sender-disjoint splits are reported untouched for generalization.
+  - Includes threshold sensitivity sweep [0.40, 0.45, 0.50, 0.55] on all 4 splits.
+  - Includes per-label TP/FP/FN/P/R for the SELECTED config on all 4 splits
+    (both realistic and ceiling).
 
 Optional labels (frozen_emails2.json):
   - Tagging an optional label is NOT a false positive.
@@ -41,37 +48,40 @@ sys.path.insert(0, str(BENCH_DIR.parent))
 from classifier import get_category_vector  # noqa: E402
 from label_model import embed_fields  # noqa: E402
 
-SEED = 42
+SPLIT_SEED = 42
+REALISTIC_SEEDS = list(range(10))  # 10 random seeds
 K_DESIGN = 10
 TUNE_FRAC = 0.70
+MIN_SAMPLED_NEG = 20
+NEG_PER_POS = 5
 
-C_GRID = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0]
-CW_GRID = [None, "balanced"]
-THR_GRID = [round(x, 2) for x in np.arange(0.40, 0.851, 0.05)]
+C_GRID = [0.5, 1.0, 2.0, 5.0, 10.0]
+CW_GRID = ["balanced", None]
+THR_GRID = [0.40, 0.45, 0.50, 0.55, 0.60]
+SENS_THRS = [0.40, 0.45, 0.50, 0.55]
 
 
 def load_dataset(path: Path) -> Tuple[List[dict], List[str], np.ndarray, np.ndarray]:
     emails = json.loads(path.read_text(encoding="utf-8"))
-    label_set: List[str] = []
-    seen = set()
+    labels: List[str] = []
+    seen: Set[str] = set()
     for e in emails:
         for lbl in e.get("labels", []):
             if lbl not in seen:
                 seen.add(lbl)
-                label_set.append(lbl)
-    # Deterministic ordering
-    n_labels = len(label_set)
+                labels.append(lbl)
+    n_labels = len(labels)
     n_emails = len(emails)
     req = np.zeros((n_labels, n_emails), dtype=bool)
     opt = np.zeros((n_labels, n_emails), dtype=bool)
-    lbl_idx = {l: i for i, l in enumerate(label_set)}
+    lbl_idx = {l: i for i, l in enumerate(labels)}
     for j, e in enumerate(emails):
         for l in e.get("labels", []):
             req[lbl_idx[l], j] = True
         for l in e.get("optional_labels", []):
             if l in lbl_idx:
                 opt[lbl_idx[l], j] = True
-    return emails, label_set, req, opt
+    return emails, labels, req, opt
 
 
 def stratified_split(req: np.ndarray, labels: List[str], tune_size: int, seed: int) -> Tuple[np.ndarray, np.ndarray]:
@@ -182,150 +192,290 @@ def prepare_dataset(name: str, filename: str) -> dict:
     emb_time = time.perf_counter() - t0
     pair_sim = X @ X.T
 
-    # Prompt vector fallback for seed anchor selection (same as previous benchmarks)
     cat_vecs = np.stack([get_category_vector(l) for l in labels], axis=0)
     dim_one = X.shape[1] // 3
-    # Score prompt against snippet slice (weight 0.34 -> normalized similarity order)
     prompt_scores = cat_vecs @ X[:, 2 * dim_one :].T
 
     tune_size = int(round(len(emails) * TUNE_FRAC))
-    st_t, st_h = stratified_split(req, labels, tune_size, SEED)
-    sd_t, sd_h = sender_disjoint_split(emails, req, len(emails) - tune_size, SEED)
+    st_t, st_h = stratified_split(req, labels, tune_size, SPLIT_SEED)
+    sd_t, sd_h = sender_disjoint_split(emails, req, len(emails) - tune_size, SPLIT_SEED)
 
-    # Pre-select k=10 maximin positives per label per split (same anchors for all configs)
-    splits = {}
+    splits: Dict[str, dict] = {}
     for sname, ti, hi in [("familiar", st_t, st_h), ("sdisj", sd_t, sd_h)]:
-        per_label = []
+        # Ceiling: maximin k=10 + ALL clean ground-truth negatives
+        ceiling_sets = []
         for l_idx in range(len(labels)):
             pos_g = ti[req[l_idx, ti]]
             chosen = select_diverse(pos_g, min(K_DESIGN, len(pos_g)), prompt_scores[l_idx], pair_sim)
             chosen_set = set(int(g) for g in chosen)
-            # Sampled PU/non-match training negatives: tuning emails NOT positive for this label
-            # (In production with user corrections, this pool is explicit unlabels + sampled non-matches.)
             neg_g = np.array([int(g) for g in ti if int(g) not in chosen_set and not req[l_idx, g]], dtype=int)
-            per_label.append((chosen, neg_g))
-        splits[sname] = (ti, hi, per_label)
+            ceiling_sets.append((chosen, neg_g))
 
-    print(f"Loaded {name}: {len(emails)} emails, {len(labels)} labels, embed={emb_time:.2f}s ({1000*emb_time/len(emails):.2f} ms/email)")
-    return {"name": name, "emails": emails, "labels": labels, "req": req, "opt": opt, "X": X, "splits": splits}
+        # Production-realistic: 10 random seeds, random k=10 positives,
+        # max(20, 5*pos) negatives sampled from tuning pool excluding ONLY chosen positives
+        # (NO ground-truth exclusion — unlabeled true positives pollute negatives).
+        realistic_by_seed = []
+        for s in REALISTIC_SEEDS:
+            rng = np.random.default_rng(1000 + s)
+            per_label = []
+            for l_idx in range(len(labels)):
+                pos_pool = ti[req[l_idx, ti]]
+                k_take = min(K_DESIGN, len(pos_pool))
+                chosen = rng.choice(pos_pool, size=k_take, replace=False)
+                chosen_set = set(int(g) for g in chosen)
+                unl_pool = np.array([int(g) for g in ti if int(g) not in chosen_set], dtype=int)
+                n_neg = min(len(unl_pool), max(MIN_SAMPLED_NEG, k_take * NEG_PER_POS))
+                neg_sample = rng.choice(unl_pool, size=n_neg, replace=False)
+                per_label.append((chosen, neg_sample))
+            realistic_by_seed.append(per_label)
+
+        splits[sname] = {
+            "ti": ti,
+            "hi": hi,
+            "ceiling": ceiling_sets,
+            "realistic": realistic_by_seed,
+        }
+
+    print(
+        f"Loaded {name}: {len(emails)} emails, {len(labels)} labels, "
+        f"embed={emb_time:.2f}s ({1000 * emb_time / len(emails):.2f} ms/email)"
+    )
+    return {
+        "name": name,
+        "emails": emails,
+        "labels": labels,
+        "req": req,
+        "opt": opt,
+        "X": X,
+        "splits": splits,
+    }
 
 
-def fit_and_predict_probs(ds: dict, sname: str, C: float, cw, neg_ratio=None) -> Tuple[np.ndarray, float]:
-    """Return (holdout_probs (L, N_hold), total_train_time_s)."""
-    X = ds["X"]
-    ti, hi, per_label = ds["splits"][sname]
-    n_labels = len(ds["labels"])
-    probs = np.zeros((n_labels, len(hi)), dtype=np.float64)
-    rng = np.random.default_rng(SEED)
-
-    t0 = time.perf_counter()
-    for l_idx in range(n_labels):
-        pos_g, neg_g = per_label[l_idx]
-        if neg_ratio is not None and len(neg_g) > len(pos_g) * neg_ratio:
-            neg_sub = rng.choice(neg_g, size=len(pos_g) * neg_ratio, replace=False)
-        else:
-            neg_sub = neg_g
-        tr = np.concatenate([pos_g, neg_sub])
-        y = np.concatenate([np.ones(len(pos_g), dtype=int), np.zeros(len(neg_sub), dtype=int)])
-        clf = LogisticRegression(C=C, class_weight=cw, max_iter=1000, random_state=SEED)
+def fit_probs(X: np.ndarray, hi: np.ndarray, per_label: List[Tuple[np.ndarray, np.ndarray]], C: float, cw) -> np.ndarray:
+    probs = np.zeros((len(per_label), len(hi)), dtype=np.float64)
+    for l_idx, (pos_g, neg_g) in enumerate(per_label):
+        tr = np.concatenate([pos_g, neg_g])
+        y = np.concatenate([np.ones(len(pos_g), dtype=int), np.zeros(len(neg_g), dtype=int)])
+        clf = LogisticRegression(C=C, class_weight=cw, max_iter=1000, random_state=SPLIT_SEED)
         clf.fit(X[tr], y)
         probs[l_idx] = clf.predict_proba(X[hi])[:, 1]
-    return probs, time.perf_counter() - t0
+    return probs
+
+
+def summarize_realistic_metrics(probs_list: List[np.ndarray], req_h: np.ndarray, opt_h: np.ndarray, thr: float) -> dict:
+    ms = [score_metrics(p >= thr, req_h, opt_h) for p in probs_list]
+    def stats(key: str) -> Tuple[float, float, float]:
+        vals = [m[key] for m in ms]
+        return float(np.mean(vals)), float(np.min(vals)), float(np.max(vals))
+    return {
+        "f05": stats("f05"),
+        "f1": stats("f1"),
+        "p": stats("p"),
+        "r": stats("r"),
+        "fp": stats("fp"),
+        "fn": stats("fn"),
+        "tp": stats("tp"),
+        "raw": ms,
+    }
+
+
+def print_per_label_realistic(
+    title: str,
+    labels: List[str],
+    probs_list: List[np.ndarray],
+    req_h: np.ndarray,
+    opt_h: np.ndarray,
+    thr: float,
+) -> None:
+    overall = summarize_realistic_metrics(probs_list, req_h, opt_h, thr)
+    print(
+        f"\n{title} (10-seed mean [min..max]) — "
+        f"P {overall['p'][0]:.3f} R {overall['r'][0]:.3f} F1 {overall['f1'][0]:.3f} "
+        f"F0.5 {overall['f05'][0]:.4f} [{overall['f05'][1]:.4f}..{overall['f05'][2]:.4f}] "
+        f"FP {overall['fp'][0]:.1f} [{overall['fp'][1]:.0f}..{overall['fp'][2]:.0f}] "
+        f"FN {overall['fn'][0]:.1f} [{overall['fn'][1]:.0f}..{overall['fn'][2]:.0f}]"
+    )
+    print(f"  {'label':28s} {'pos':>4s} {'avgTP':>6s} {'avgFP':>6s} {'avgFN':>6s} {'avgP':>6s} {'avgR':>6s}")
+    for i, lbl in enumerate(labels):
+        ms = [score_metrics((p >= thr)[i : i + 1], req_h[i : i + 1], opt_h[i : i + 1]) for p in probs_list]
+        pos_n = int(req_h[i].sum())
+        print(
+            f"  {lbl:28s} {pos_n:4d} "
+            f"{np.mean([m['tp'] for m in ms]):6.1f} "
+            f"{np.mean([m['fp'] for m in ms]):6.1f} "
+            f"{np.mean([m['fn'] for m in ms]):6.1f} "
+            f"{np.mean([m['p'] for m in ms]):6.3f} "
+            f"{np.mean([m['r'] for m in ms]):6.3f}"
+        )
+
+
+def print_per_label_ceiling(
+    title: str,
+    labels: List[str],
+    probs: np.ndarray,
+    req_h: np.ndarray,
+    opt_h: np.ndarray,
+    thr: float,
+) -> None:
+    preds = probs >= thr
+    overall = score_metrics(preds, req_h, opt_h)
+    print(
+        f"\n{title} — "
+        f"P {overall['p']:.3f} R {overall['r']:.3f} F1 {overall['f1']:.3f} "
+        f"F0.5 {overall['f05']:.4f} TP {overall['tp']} FP {overall['fp']} FN {overall['fn']}"
+    )
+    print(f"  {'label':28s} {'pos':>4s} {'TP':>4s} {'FP':>4s} {'FN':>4s} {'P':>6s} {'R':>6s}")
+    for i, lbl in enumerate(labels):
+        m = score_metrics(preds[i : i + 1], req_h[i : i + 1], opt_h[i : i + 1])
+        print(
+            f"  {lbl:28s} {int(req_h[i].sum()):4d} {m['tp']:4d} {m['fp']:4d} {m['fn']:4d} "
+            f"{m['p']:6.3f} {m['r']:6.3f}"
+        )
 
 
 def main() -> None:
-    t_start = time.perf_counter()
+    t0 = time.perf_counter()
     ds1 = prepare_dataset("frozen250", "frozen_emails.json")
     ds2 = prepare_dataset("frozen1000", "frozen_emails2.json")
 
-    print("\n=== HYPERPARAMETER SWEEP (k=10, precision-first micro F0.5 averaged across all 4 split-sets) ===")
-    print(f"{'C':>5s} {'cw':>8s} {'negR':>5s} {'thr':>5s} | {'avgF.5':>6s} | "
-          f"{'250f P/R FP/FN':>18s} | {'250s P/R FP/FN':>18s} | "
-          f"{'1kf P/R FP/FN':>18s} | {'1ks P/R FP/FN':>18s}")
-    print("-" * 116)
+    # 1. Select (C, class_weight, thr) on FAMILIAR splits ONLY under production-realistic protocol
+    print("\n=== STEP 1: SELECTION ON FAMILIAR SPLITS ONLY (PRODUCTION-REALISTIC, 10 SEEDS) ===")
+    print(
+        f"{'C':>5s} {'cw':>8s} {'thr':>5s} | {'famF.5':>6s} | "
+        f"{'250f P/R FP/FN':>19s} | {'1kf P/R FP/FN':>19s}"
+    )
+    print("-" * 74)
 
-    results = []
-    # Cache fitted probs per (C, cw, neg_ratio)
+    cache_real: Dict[Tuple[float, object, str, str], List[np.ndarray]] = {}
+    candidates = []
     for cw in CW_GRID:
-        for neg_ratio in (None, 3, 5):
-            if cw == "balanced" and neg_ratio is not None:
-                continue  # balanced already controls class prior across all negatives
-            for C in C_GRID:
-                p_map = {}
-                for ds in (ds1, ds2):
-                    for sn in ("familiar", "sdisj"):
-                        probs, _ = fit_and_predict_probs(ds, sn, C, cw, neg_ratio)
-                        p_map[(ds["name"], sn)] = probs
+        for C in C_GRID:
+            for ds in (ds1, ds2):
+                sp = ds["splits"]["familiar"]
+                probs_list = [fit_probs(ds["X"], sp["hi"], s_set, C, cw) for s_set in sp["realistic"]]
+                cache_real[(C, cw, ds["name"], "familiar")] = probs_list
 
-                for thr in THR_GRID:
-                    ms = {}
-                    for ds in (ds1, ds2):
-                        for sn in ("familiar", "sdisj"):
-                            _, hi, _ = ds["splits"][sn]
-                            ms[(ds["name"], sn)] = score_metrics(
-                                p_map[(ds["name"], sn)] >= thr,
-                                ds["req"][:, hi],
-                                ds["opt"][:, hi],
-                            )
-                    avg_f05 = float(np.mean([m["f05"] for m in ms.values()]))
-                    results.append((avg_f05, C, cw, neg_ratio, thr, ms))
+            for thr in THR_GRID:
+                m250 = summarize_realistic_metrics(
+                    cache_real[(C, cw, "frozen250", "familiar")],
+                    ds1["req"][:, ds1["splits"]["familiar"]["hi"]],
+                    ds1["opt"][:, ds1["splits"]["familiar"]["hi"]],
+                    thr,
+                )
+                m1k = summarize_realistic_metrics(
+                    cache_real[(C, cw, "frozen1000", "familiar")],
+                    ds2["req"][:, ds2["splits"]["familiar"]["hi"]],
+                    ds2["opt"][:, ds2["splits"]["familiar"]["hi"]],
+                    thr,
+                )
+                fam_f05 = 0.5 * (m250["f05"][0] + m1k["f05"][0])
+                candidates.append((fam_f05, C, cw, thr, m250, m1k))
 
-    results.sort(key=lambda x: x[0], reverse=True)
-    for avg_f05, C, cw, neg_ratio, thr, ms in results[:20]:
-        def fmt(m):
-            return f"{m['p']:.2f}/{m['r']:.2f} {m['fp']:2d}/{m['fn']:3d}"
+    candidates.sort(key=lambda r: r[0], reverse=True)
+    for fam_f05, C, cw, thr, m250, m1k in candidates[:12]:
         print(
-            f"{C:5.2f} {str(cw):>8s} {str(neg_ratio or 'all'):>5s} {thr:5.2f} | {avg_f05:6.4f} | "
-            f"{fmt(ms[('frozen250','familiar')]):>18s} | {fmt(ms[('frozen250','sdisj')]):>18s} | "
-            f"{fmt(ms[('frozen1000','familiar')]):>18s} | {fmt(ms[('frozen1000','sdisj')]):>18s}"
+            f"{C:5.1f} {str(cw):>8s} {thr:5.2f} | {fam_f05:6.4f} | "
+            f"{m250['p'][0]:.2f}/{m250['r'][0]:.2f} {m250['fp'][0]:4.1f}/{m250['fn'][0]:4.1f} | "
+            f"{m1k['p'][0]:.2f}/{m1k['r'][0]:.2f} {m1k['fp'][0]:4.1f}/{m1k['fn'][0]:4.1f}"
         )
 
-    # Also print previous baseline (C=10, cw=None, neg=all, thr=0.50)
-    print("\n--- Reference: commit df76300 default (C=10.0, cw=None, negR=all, thr=0.50) ---")
-    for row in results:
-        if row[1] == 10.0 and row[2] is None and row[3] is None and row[4] == 0.50:
-            avg_f05, C, cw, neg_ratio, thr, ms = row
-            def fmt(m):
-                return f"{m['p']:.3f}/{m['r']:.3f} FP={m['fp']} FN={m['fn']} F1={m['f1']:.3f}"
-            print(f"  avgF0.5={avg_f05:.4f}")
-            for key, m in ms.items():
-                print(f"    {key[0]:10s} {key[1]:8s}: {fmt(m)}")
+    sel_f05, sel_C, sel_cw, sel_thr, _, _ = candidates[0]
+    print(
+        f"\nSELECTED (familiar-only, production-realistic): "
+        f"C={sel_C}, class_weight={sel_cw}, thr={sel_thr} (familiar avg F0.5={sel_f05:.4f})"
+    )
 
-    # Print per-label breakdown for top overall config
-    best_f05, bC, bCW, bNR, bThr, _ = results[0]
-    print(f"\n=== PER-LABEL BREAKDOWN FOR BEST CONFIG: C={bC}, class_weight={bCW}, neg_ratio={bNR or 'all'}, thr={bThr} ===")
+    # Fit sender-disjoint realistic & all 4 ceiling splits ONLY for the selected (C, cw)
+    for ds in (ds1, ds2):
+        sp_sd = ds["splits"]["sdisj"]
+        cache_real[(sel_C, sel_cw, ds["name"], "sdisj")] = [
+            fit_probs(ds["X"], sp_sd["hi"], s_set, sel_C, sel_cw) for s_set in sp_sd["realistic"]
+        ]
+
+    cache_ceil: Dict[Tuple[str, str], np.ndarray] = {}
     for ds in (ds1, ds2):
         for sn in ("familiar", "sdisj"):
-            probs, train_s = fit_and_predict_probs(ds, sn, bC, bCW, bNR)
-            _, hi, _ = ds["splits"][sn]
-            req_h = ds["req"][:, hi]
-            opt_h = ds["opt"][:, hi]
-            preds = probs >= bThr
-            overall = score_metrics(preds, req_h, opt_h)
-            print(f"\n{ds['name']} / {sn} (train {len(ds['labels'])} labels in {train_s*1000:.1f}ms) — "
-                  f"MICRO: P {overall['p']:.3f} R {overall['r']:.3f} F1 {overall['f1']:.3f} F0.5 {overall['f05']:.4f} "
-                  f"TP {overall['tp']} FP {overall['fp']} FN {overall['fn']}")
-            print(f"  {'label':28s} {'pos':>4s} {'TP':>4s} {'FP':>4s} {'FN':>4s} {'P':>6s} {'R':>6s} {'F1':>6s}")
-            for i, lbl in enumerate(ds["labels"]):
-                m = score_metrics(preds[i:i+1], req_h[i:i+1], opt_h[i:i+1])
-                pos_n = int(req_h[i].sum())
-                print(f"  {lbl:28s} {pos_n:4d} {m['tp']:4d} {m['fp']:4d} {m['fn']:4d} "
-                      f"{m['p']:6.3f} {m['r']:6.3f} {m['f1']:6.3f}")
+            sp = ds["splits"][sn]
+            cache_ceil[(ds["name"], sn)] = fit_probs(ds["X"], sp["hi"], sp["ceiling"], sel_C, sel_cw)
 
-    # End-to-end latency measurement: 1 email and batch of 25 emails across 15 labels
-    sample_emails = ds2["emails"][:25]
-    # Warm up once
-    _ = embed_fields(sample_emails[:1])
-    t1 = time.perf_counter()
-    v1 = embed_fields(sample_emails[:1])
-    emb1_ms = (time.perf_counter() - t1) * 1000
-    t2 = time.perf_counter()
-    v25 = embed_fields(sample_emails)
-    emb25_ms = (time.perf_counter() - t2) * 1000
-    print(f"\n=== LATENCY (this laptop, warm model) ===")
-    print(f"  Single email embed (sender+subject+snippet): {emb1_ms:.2f} ms")
-    print(f"  Batch 25 emails embed (embed once):          {emb25_ms:.2f} ms ({emb25_ms/25:.2f} ms/email)")
-    print(f"Total benchmark runtime: {time.perf_counter() - t_start:.2f}s")
+    # 2. Threshold sensitivity table across ALL 4 splits (selected C, cw)
+    print(f"\n=== STEP 2: THRESHOLD SENSITIVITY (C={sel_C}, cw={sel_cw}) ===")
+    print("PRODUCTION-REALISTIC (10-seed mean):")
+    print(f"  {'thr':>5s} | {'250f F.5 (FP/FN)':>18s} | {'250s F.5 (FP/FN)':>18s} | {'1kf F.5 (FP/FN)':>18s} | {'1ks F.5 (FP/FN)':>18s}")
+    for thr in SENS_THRS:
+        cols = []
+        for ds in (ds1, ds2):
+            for sn in ("familiar", "sdisj"):
+                hi = ds["splits"][sn]["hi"]
+                m = summarize_realistic_metrics(
+                    cache_real[(sel_C, sel_cw, ds["name"], sn)],
+                    ds["req"][:, hi],
+                    ds["opt"][:, hi],
+                    thr,
+                )
+                cols.append(f"{m['f05'][0]:.3f} ({m['fp'][0]:4.1f}/{m['fn'][0]:5.1f})")
+        print(f"  {thr:5.2f} | " + " | ".join(f"{c:>18s}" for c in cols))
+
+    print("\nCEILING (maximin k=10 + all clean negatives):")
+    print(f"  {'thr':>5s} | {'250f F.5 (FP/FN)':>18s} | {'250s F.5 (FP/FN)':>18s} | {'1kf F.5 (FP/FN)':>18s} | {'1ks F.5 (FP/FN)':>18s}")
+    for thr in SENS_THRS:
+        cols = []
+        for ds in (ds1, ds2):
+            for sn in ("familiar", "sdisj"):
+                hi = ds["splits"][sn]["hi"]
+                m = score_metrics(
+                    cache_ceil[(ds["name"], sn)] >= thr,
+                    ds["req"][:, hi],
+                    ds["opt"][:, hi],
+                )
+                cols.append(f"{m['f05']:.3f} ({m['fp']:4d}/{m['fn']:5d})")
+        print(f"  {thr:5.2f} | " + " | ".join(f"{c:>18s}" for c in cols))
+
+    # 3. Full per-label breakdown for SELECTED config on ALL 4 splits (REALISTIC + CEILING)
+    print(f"\n=== STEP 3A: PER-LABEL PRODUCTION-REALISTIC (C={sel_C}, cw={sel_cw}, thr={sel_thr}) ===")
+    for ds in (ds1, ds2):
+        for sn in ("familiar", "sdisj"):
+            hi = ds["splits"][sn]["hi"]
+            print_per_label_realistic(
+                f"{ds['name']} / {sn} [REALISTIC]",
+                ds["labels"],
+                cache_real[(sel_C, sel_cw, ds["name"], sn)],
+                ds["req"][:, hi],
+                ds["opt"][:, hi],
+                sel_thr,
+            )
+
+    print(f"\n=== STEP 3B: PER-LABEL CEILING (C={sel_C}, cw={sel_cw}, thr={sel_thr}) ===")
+    for ds in (ds1, ds2):
+        for sn in ("familiar", "sdisj"):
+            hi = ds["splits"][sn]["hi"]
+            print_per_label_ceiling(
+                f"{ds['name']} / {sn} [CEILING]",
+                ds["labels"],
+                cache_ceil[(ds["name"], sn)],
+                ds["req"][:, hi],
+                ds["opt"][:, hi],
+                sel_thr,
+            )
+
+    # Also print previous config (C=5.0, balanced, thr=0.45) realistic summary for direct comparison
+    print("\n=== COMPARISON: PREVIOUS CONFIG (C=5.0, balanced, thr=0.45) [REALISTIC] ===")
+    for ds in (ds1, ds2):
+        for sn in ("familiar", "sdisj"):
+            key = (5.0, "balanced", ds["name"], sn)
+            if key not in cache_real:
+                sp = ds["splits"][sn]
+                cache_real[key] = [fit_probs(ds["X"], sp["hi"], s_set, 5.0, "balanced") for s_set in sp["realistic"]]
+            hi = ds["splits"][sn]["hi"]
+            m = summarize_realistic_metrics(cache_real[key], ds["req"][:, hi], ds["opt"][:, hi], 0.45)
+            print(
+                f"  {ds['name']:10s} / {sn:8s}: P {m['p'][0]:.3f} R {m['r'][0]:.3f} "
+                f"F1 {m['f1'][0]:.3f} F0.5 {m['f05'][0]:.4f} [{m['f05'][1]:.4f}..{m['f05'][2]:.4f}] "
+                f"FP {m['fp'][0]:.1f} [{m['fp'][1]:.0f}..{m['fp'][2]:.0f}] "
+                f"FN {m['fn'][0]:.1f} [{m['fn'][1]:.0f}..{m['fn'][2]:.0f}]"
+            )
+
+    print(f"\nTotal benchmark runtime: {time.perf_counter() - t0:.2f}s")
 
 
 if __name__ == "__main__":
