@@ -1,6 +1,7 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import type { CreateLabelRequest } from "../types";
-import { CloseIcon, PlusIcon } from "./Icons";
+import { CloseIcon } from "./Icons";
+import { GmailEmailPicker } from "./GmailEmailPicker";
 
 interface CreateLabelModalProps {
   isOpen: boolean;
@@ -13,10 +14,26 @@ export function CreateLabelModal({ isOpen, onClose, onCreate, existingNames }: C
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [gmailQuery, setGmailQuery] = useState("");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setSelectedIds(new Set());
+    setError(null);
+  }, [isOpen]);
+
   if (!isOpen) return null;
+
+  const toggleExample = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -36,10 +53,12 @@ export function CreateLabelModal({ isOpen, onClose, onCreate, existingNames }: C
         name: trimmed,
         prompt: prompt.trim() || trimmed,
         gmailQuery: gmailQuery.trim() || undefined,
+        exampleEmailIds: selectedIds.size > 0 ? Array.from(selectedIds) : undefined,
       });
       setName("");
       setPrompt("");
       setGmailQuery("");
+      setSelectedIds(new Set());
       onClose();
     } catch (err: any) {
       setError(err.message || "Failed to create label");
@@ -49,86 +68,101 @@ export function CreateLabelModal({ isOpen, onClose, onCreate, existingNames }: C
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-      <div className="relative w-full max-w-md bg-[#18181b] border border-[#27272a] rounded-xl shadow-2xl p-6 text-[#f4f4f5]">
-        {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-[#27272a]">
-          <div className="flex items-center gap-2">
-            <div className="p-1.5 rounded-md bg-indigo-500/10 text-indigo-400">
-              <PlusIcon className="w-4 h-4" />
-            </div>
-            <h2 className="text-sm font-semibold text-white">Create Smart Label</h2>
-          </div>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
+      <div className="relative w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-white border border-gray-300 rounded-md shadow-lg p-6 text-gray-900">
+        <div className="flex items-center justify-between pb-3 border-b border-gray-200">
+          <h2 className="text-base font-bold text-gray-900">Create Label</h2>
           <button
             onClick={onClose}
-            className="p-1 text-[#71717a] hover:text-white rounded transition-colors"
+            className="p-1 text-gray-500 hover:text-gray-900 rounded"
           >
             <CloseIcon className="w-4 h-4" />
           </button>
         </div>
 
+        <div className="mt-3 p-2.5 text-xs text-gray-700 bg-gray-50 border border-gray-200 rounded">
+          <span className="font-semibold text-gray-900">Tip:</span> Broad labels work best
+          (Job Applications, School, Receipts). You can pick 5–10 live Gmail examples below.
+        </div>
+
         {error && (
-          <div className="mt-3 p-2.5 text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-md">
+          <div className="mt-3 p-2.5 text-xs text-red-800 bg-red-50 border border-red-200 rounded">
             {error}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div>
-            <label className="block text-xs font-medium text-[#a1a1aa] mb-1">
-              Label Name (created in Gmail upon first sync)
+            <label className="block text-xs font-semibold text-gray-700 mb-1">
+              Label Name
             </label>
             <input
               type="text"
-              placeholder="e.g. Apartment Hunting, Vet & Pets, Kickstarter"
+              placeholder="e.g. Job Applications, School, Newsletters"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full bg-[#121214] border border-[#27272a] rounded-md px-3 py-2 text-xs text-white placeholder-[#52525b] focus:outline-none focus:border-indigo-500"
+              className="w-full bg-white border border-gray-300 rounded px-3 py-1.5 text-xs text-gray-900 placeholder-gray-400 focus:outline-none focus:border-[#1b2a4a]"
               autoFocus
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#a1a1aa] mb-1">
-              What should match? (Prompt / Instructions)
+            <label className="block text-xs font-semibold text-gray-700 mb-1">
+              Short Description
             </label>
             <textarea
-              rows={3}
-              placeholder="Describe what kind of emails belong here. The AI will use this to classify emails."
+              rows={2}
+              placeholder="Describe what belongs in this label."
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              className="w-full bg-[#121214] border border-[#27272a] rounded-md px-3 py-2 text-xs text-white placeholder-[#52525b] focus:outline-none focus:border-indigo-500 resize-none"
+              className="w-full bg-white border border-gray-300 rounded px-3 py-1.5 text-xs text-gray-900 placeholder-gray-400 focus:outline-none focus:border-[#1b2a4a] resize-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#a1a1aa] mb-1">
-              Cold-Start Gmail Search Query (Optional)
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-xs font-semibold text-gray-700">
+                Pick Example Emails (5–10 recommended)
+              </label>
+              <span className="text-[11px] font-mono text-gray-600">
+                {selectedIds.size} / 10 selected
+              </span>
+            </div>
+
+            <GmailEmailPicker
+              isActive={isOpen}
+              selectedIds={selectedIds}
+              onToggle={toggleExample}
+              maxResults={50}
+              listMaxHeightClass="max-h-56"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-gray-700 mb-1">
+              Optional Gmail Search Query (for faster Add emails scans)
             </label>
             <input
               type="text"
-              placeholder="e.g. subject:(apartment OR lease OR zillow OR rent)"
+              placeholder="e.g. subject:(application OR interview)"
               value={gmailQuery}
               onChange={(e) => setGmailQuery(e.target.value)}
-              className="w-full bg-[#121214] border border-[#27272a] rounded-md px-3 py-2 text-xs text-white placeholder-[#52525b] focus:outline-none focus:border-indigo-500 font-mono"
+              className="w-full bg-white border border-gray-300 rounded px-3 py-1.5 text-xs text-gray-900 placeholder-gray-400 focus:outline-none focus:border-[#1b2a4a] font-mono"
             />
-            <p className="mt-1 text-[11px] text-[#71717a]">
-              Used to quickly pre-filter candidate emails from Gmail before semantic evaluation.
-            </p>
           </div>
 
-          <div className="pt-2 flex justify-end gap-2 border-t border-[#27272a]">
+          <div className="pt-3 flex justify-end gap-2 border-t border-gray-200">
             <button
               type="button"
               onClick={onClose}
-              className="px-3 py-1.5 text-xs text-[#a1a1aa] hover:text-white bg-[#27272a] hover:bg-[#3f3f46] rounded-md transition-colors"
+              className="px-3 py-1.5 text-xs font-medium text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="px-4 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-md transition-colors disabled:opacity-50"
+              className="px-4 py-1.5 text-xs font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded disabled:opacity-50"
             >
               {isSubmitting ? "Creating..." : "Create Label"}
             </button>
@@ -138,4 +172,3 @@ export function CreateLabelModal({ isOpen, onClose, onCreate, existingNames }: C
     </div>
   );
 }
-

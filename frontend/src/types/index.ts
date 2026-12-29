@@ -7,7 +7,32 @@ export type SmartLabel = {
   prompt: string;
   gmailQuery: string;
   emailCount: number;
+  modelVersion: number;
+  positiveCount: number;
+  exampleCount: number;
+  confirmedCount: number;
+  unlabelCount: number;
+  cliffTarget: number;
+  designK: number;
+  usesTrainedModel: boolean;
   createdAt: string;
+};
+
+export type CachedEmail = {
+  id: string;
+  sender: string;
+  subject: string;
+  snippet: string;
+  emailDate: string;
+  isPromotional?: boolean;
+};
+
+export type PickerEmailsResponse = {
+  emails: CachedEmail[];
+  source: "gmail-live" | "cache-fallback";
+  query: string;
+  count: number;
+  warning?: string | null;
 };
 
 export type LabeledEmail = {
@@ -20,7 +45,38 @@ export type LabeledEmail = {
   confidence: number;
   classificationSource: string;
   isUserCorrected: boolean;
+  isExample: boolean;
   labeledAt: string;
+};
+
+export type ReviewQueueItem = {
+  id: string;
+  sender: string;
+  subject: string;
+  snippet: string;
+  emailDate: string;
+  score: number;
+  alreadyLabeled: boolean;
+  bucket: "borderline" | "top";
+};
+
+export type ReviewQueueResponse = {
+  items: ReviewQueueItem[];
+  threshold: number;
+  candidatesScored: number;
+};
+
+export type TrainingStats = {
+  labelId: number;
+  modelVersion: number;
+  lastTrainedAt: string | null;
+  exampleCount: number;
+  confirmedCount: number;
+  totalPositives: number;
+  unlabelCount: number;
+  designK: number;
+  cliffTarget: number;
+  usesTrainedModel: boolean;
 };
 
 export type SyncResult = {
@@ -30,13 +86,21 @@ export type SyncResult = {
   alreadyStored: number;
 };
 
+export type ReconcileResult = {
+  gmailTotal: number;
+  dbTotal: number;
+  addedFromGmail: number;
+  removedFromDb: number;
+  unlabelsDetected: number;
+  deletedIgnored: number;
+};
+
 export type EmailAuditItem = {
   id: string;
   sender: string;
   subject: string;
   isMatch: boolean;
-  latencyMs: number;
-  confidence?: number;
+  score: number;
   source: string;
   details?: string;
 };
@@ -49,8 +113,7 @@ export type SyncProgressEvent = {
   currentSubject?: string;
   currentSender?: string;
   isMatch: boolean;
-  latencyMs: number;
-  confidence?: number;
+  score: number;
   source?: string;
   message?: string;
   audit?: EmailAuditItem[];
@@ -64,6 +127,7 @@ export type CreateLabelRequest = {
   prompt: string;
   icon?: string;
   gmailQuery?: string;
+  exampleEmailIds?: string[];
 };
 
 export type UpdateLabelRequest = {

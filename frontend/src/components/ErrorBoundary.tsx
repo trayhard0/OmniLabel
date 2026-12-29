@@ -26,13 +26,13 @@ export class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#0d0d0f] text-[#f4f4f5] flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-[#18181b] border border-[#27272a] rounded-xl p-6 shadow-2xl text-center">
-            <div className="w-10 h-10 rounded-full bg-red-500/10 text-red-400 mx-auto flex items-center justify-center mb-4 text-lg font-bold">
+        <div className="min-h-screen bg-[#f3f4f6] text-gray-900 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white border border-gray-300 rounded-md p-6 text-center">
+            <div className="w-10 h-10 rounded-full bg-red-50 border border-red-200 text-red-700 mx-auto flex items-center justify-center mb-4 text-lg font-bold">
               !
             </div>
-            <h2 className="text-base font-semibold text-white mb-2">Something went wrong</h2>
-            <p className="text-xs text-[#a1a1aa] mb-4 leading-relaxed font-mono bg-[#121214] p-3 rounded border border-[#27272a] text-left break-words">
+            <h2 className="text-base font-bold text-gray-900 mb-2">Something went wrong</h2>
+            <p className="text-xs text-gray-700 mb-4 leading-relaxed font-mono bg-gray-50 p-3 rounded border border-gray-200 text-left break-words">
               {this.state.error?.message || "An unexpected error occurred."}
             </p>
             <button
@@ -40,9 +40,9 @@ export class ErrorBoundary extends Component<Props, State> {
                 this.setState({ hasError: false, error: null });
                 window.location.reload();
               }}
-              className="px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-md transition-colors"
+              className="px-4 py-2 text-xs font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded"
             >
-              Reload Workspace
+              Reload
             </button>
           </div>
         </div>
@@ -52,4 +52,3 @@ export class ErrorBoundary extends Component<Props, State> {
     return this.props.children;
   }
 }
-

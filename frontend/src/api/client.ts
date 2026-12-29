@@ -1,4 +1,4 @@
-import type { SmartLabel, LabeledEmail, SyncResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
+import type { SmartLabel, LabeledEmail, CachedEmail, PickerEmailsResponse, ReviewQueueResponse, TrainingStats, SyncResult, ReconcileResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
 
 const BASE_URL = "/api/labels";
 
@@ -76,6 +76,92 @@ export async function untagEmail(labelId: number, messageId: string): Promise<vo
   if (!r.ok) throw new Error(`Failed to untag email: ${r.status}`);
 }
 
+export async function confirmEmail(labelId: number, messageId: string): Promise<LabeledEmail> {
+  const r = await fetch(`${BASE_URL}/${labelId}/emails/${messageId}/confirm`, { method: "POST" });
+  if (!r.ok) throw new Error(`Failed to confirm email: ${r.status}`);
+  return r.json();
+}
+
+export async function fetchPickerEmails(q = "", max = 50): Promise<PickerEmailsResponse> {
+  const params = new URLSearchParams();
+  if (q.trim()) params.set("q", q.trim());
+  params.set("max", String(max));
+  const r = await fetch(`${BASE_URL}/picker-emails?${params.toString()}`);
+  if (!r.ok) {
+    let msg = `Failed to load Gmail emails: ${r.status}`;
+    try {
+      const err = await r.json();
+      if (err.message) msg = err.message;
+      else if (err.error) msg = err.error;
+    } catch {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+export async function fetchCachedEmails(): Promise<CachedEmail[]> {
+  const r = await fetch(`${BASE_URL}/cached-emails`);
+  if (!r.ok) throw new Error(`Failed to fetch cached emails: ${r.status}`);
+  return r.json();
+}
+
+export async function refreshEmailCache(max = 100): Promise<CachedEmail[]> {
+  const r = await fetch(`${BASE_URL}/refresh-cache?max=${max}`, { method: "POST" });
+  if (!r.ok) throw new Error(`Failed to load recent Gmail emails: ${r.status}`);
+  return r.json();
+}
+
+export async function addLabelExamples(labelId: number, exampleEmailIds: string[]): Promise<SmartLabel> {
+  const r = await fetch(`${BASE_URL}/${labelId}/examples`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ exampleEmailIds }),
+  });
+  if (!r.ok) {
+    let msg = `Failed to save examples: ${r.status}`;
+    try {
+      const err = await r.json();
+      if (err.message) msg = err.message;
+      else if (err.error) msg = err.error;
+    } catch {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+export async function fetchReviewQueue(labelId: number, limit = 5, excludeIds: string[] = []): Promise<ReviewQueueResponse> {
+  const params = new URLSearchParams();
+  params.set("limit", String(limit));
+  if (excludeIds.length > 0) params.set("excludeIds", excludeIds.join(","));
+  const r = await fetch(`${BASE_URL}/${labelId}/review-queue?${params.toString()}`);
+  if (!r.ok) throw new Error(`Failed to load review queue: ${r.status}`);
+  return r.json();
+}
+
+export async function answerReviewItem(labelId: number, messageId: string, decision: "yes" | "no"): Promise<SmartLabel> {
+  const r = await fetch(`${BASE_URL}/${labelId}/review-queue/${encodeURIComponent(messageId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ decision }),
+  });
+  if (!r.ok) {
+    let msg = `Failed to save answer: ${r.status}`;
+    try {
+      const err = await r.json();
+      if (err.message) msg = err.message;
+      else if (err.error) msg = err.error;
+    } catch {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+export async function fetchTrainingStats(labelId: number): Promise<TrainingStats> {
+  const r = await fetch(`${BASE_URL}/${labelId}/training-stats`);
+  if (!r.ok) throw new Error(`Failed to fetch training stats: ${r.status}`);
+  return r.json();
+}
+
 export async function createLabel(data: CreateLabelRequest): Promise<SmartLabel> {
   const r = await fetch(BASE_URL, {
     method: "POST",
@@ -120,6 +206,12 @@ export async function deleteLabel(labelId: number): Promise<void> {
 export async function clearLabel(labelId: number): Promise<void> {
   const r = await fetch(`${BASE_URL}/${labelId}/clear`, { method: "POST" });
   if (!r.ok) throw new Error(`Failed to clear label: ${r.status}`);
+}
+
+export async function reconcileLabel(labelId: number): Promise<ReconcileResult> {
+  const r = await fetch(`${BASE_URL}/${labelId}/reconcile`, { method: "POST" });
+  if (!r.ok) throw new Error(`Failed to sync with Gmail: ${r.status}`);
+  return r.json();
 }
 
 export async function hardReset(clearEmails = false): Promise<SmartLabel[]> {

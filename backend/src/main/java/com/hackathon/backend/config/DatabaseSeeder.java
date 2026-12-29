@@ -24,19 +24,22 @@ public class DatabaseSeeder implements CommandLineRunner {
 
     @Override
     public void run(String... args) {
-        // Clean up obsolete linear classifier columns from the H2 table if they still exist
+        // Ensure schema matches current per-label LR model (keep model_version & last_trained_at!)
         try {
             jdbcTemplate.execute("ALTER TABLE smart_labels DROP COLUMN IF EXISTS is_trained");
             jdbcTemplate.execute("ALTER TABLE smart_labels DROP COLUMN IF EXISTS sample_count");
-            jdbcTemplate.execute("ALTER TABLE smart_labels DROP COLUMN IF EXISTS model_version");
-            jdbcTemplate.execute("ALTER TABLE smart_labels DROP COLUMN IF EXISTS last_trained_at");
+            jdbcTemplate.execute("ALTER TABLE smart_labels ADD COLUMN IF NOT EXISTS model_version INT DEFAULT 0");
+            jdbcTemplate.execute("ALTER TABLE smart_labels ADD COLUMN IF NOT EXISTS last_trained_at TIMESTAMP");
+            jdbcTemplate.execute("UPDATE smart_labels SET model_version = 0 WHERE model_version IS NULL");
             try {
                 jdbcTemplate.execute("ALTER TABLE cached_emails ADD COLUMN IF NOT EXISTS is_promotional BOOLEAN DEFAULT FALSE");
                 jdbcTemplate.execute("UPDATE cached_emails SET is_promotional = FALSE WHERE is_promotional IS NULL");
+                jdbcTemplate.execute("ALTER TABLE labeled_emails ADD COLUMN IF NOT EXISTS is_example BOOLEAN DEFAULT FALSE");
+                jdbcTemplate.execute("UPDATE labeled_emails SET is_example = FALSE WHERE is_example IS NULL");
             } catch (Exception ignored) {}
-            log.info("Database schema verified: obsolete linear model columns pruned and cache columns verified.");
+            log.info("Database schema verified.");
         } catch (Exception e) {
-            log.warn("Notice during column cleanup: {}", e.getMessage());
+            log.warn("Notice during schema check: {}", e.getMessage());
         }
 
         if (smartLabelRepository.count() == 0) {

@@ -28,16 +28,22 @@ export function ToastContainer({ toasts, onDismiss }: ToastProps) {
       {toasts.map((t) => (
         <div
           key={t.id}
-          className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[#202024] border border-[#2e2e33] rounded-lg shadow-xl text-xs text-white animate-in fade-in slide-in-from-bottom-2 duration-150"
+          className={`flex items-center justify-between gap-3 px-3.5 py-2.5 bg-white border rounded-md shadow-sm text-xs text-gray-900 ${
+            t.type === "error"
+              ? "border-red-300"
+              : t.type === "info"
+              ? "border-gray-300"
+              : "border-emerald-300"
+          }`}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <div
-              className={`p-1 rounded-full ${
+              className={`p-1 rounded-full shrink-0 ${
                 t.type === "error"
-                  ? "bg-red-500/10 text-red-400"
+                  ? "bg-red-50 text-red-700"
                   : t.type === "info"
-                  ? "bg-blue-500/10 text-blue-400"
-                  : "bg-emerald-500/10 text-emerald-400"
+                  ? "bg-gray-100 text-gray-700"
+                  : "bg-emerald-50 text-emerald-700"
               }`}
             >
               {t.type === "error" ? (
@@ -46,12 +52,12 @@ export function ToastContainer({ toasts, onDismiss }: ToastProps) {
                 <CheckIcon className="w-3.5 h-3.5" />
               )}
             </div>
-            <span>{t.text}</span>
+            <span className="break-words">{t.text}</span>
           </div>
 
           <button
             onClick={() => onDismiss(t.id)}
-            className="p-0.5 text-[#71717a] hover:text-white rounded"
+            className="p-0.5 text-gray-500 hover:text-gray-900 rounded shrink-0"
           >
             <CloseIcon className="w-3.5 h-3.5" />
           </button>

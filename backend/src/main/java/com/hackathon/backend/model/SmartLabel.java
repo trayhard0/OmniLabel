@@ -40,6 +40,10 @@ public class SmartLabel {
 
     private Instant createdAt = Instant.now();
 
+    private int modelVersion = 0;
+
+    private Instant lastTrainedAt;
+
     @JsonIgnore
     @OneToMany(mappedBy = "smartLabel", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<LabeledEmail> emails = new ArrayList<>();

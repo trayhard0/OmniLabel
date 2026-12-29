@@ -46,6 +46,8 @@ public class LabeledEmail {
 
     private boolean isUserCorrected = false;
 
+    private boolean isExample = false;
+
     private Instant labeledAt = Instant.now();
 
     public LabeledEmail(String id, SmartLabel smartLabel, String sender, String subject,

@@ -1,4 +1,4 @@
-import time
+from functools import lru_cache
 import numpy as np
 from typing import Tuple, Dict, Any, List
 from embedder import get_embedder
@@ -14,11 +14,9 @@ from config import (
     ANCHOR_MASK_THRESHOLD,
 )
 
-_PROMPT_EMBEDDINGS: Dict[str, np.ndarray] = {}
 _NEGATIVE_VECTORS: np.ndarray = None
 _PROMO_PROFILE_VEC: np.ndarray = None
 _COMPLETED_PROFILE_VEC: np.ndarray = None
-_SOLICITATION_PROFILE_VEC: np.ndarray = None
 
 # Pragmatic functional profiles
 PROMO_PROFILE = (
@@ -26,9 +24,6 @@ PROMO_PROFILE = (
 )
 ACTION_COMPLETED_PROFILE = (
     "confirmed completed received status update submitted processed fulfilled arrived scheduled receipt invoice delivery"
-)
-SOLICITATION_PROFILE = (
-    "commercial promotional advertisement, flash sale discount coupon, clearance sale, promo code, shopping deals, limited time offer, shop now, earn rewards points"
 )
 
 # Universal Negative Anchors targeting ubiquitous email noise
@@ -50,67 +45,30 @@ def get_negative_vectors() -> np.ndarray:
         _NEGATIVE_VECTORS = embedder.encode(UNIVERSAL_NEGATIVE_ANCHORS)
     return _NEGATIVE_VECTORS
 
-def get_state_vectors() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    global _PROMO_PROFILE_VEC, _COMPLETED_PROFILE_VEC, _SOLICITATION_PROFILE_VEC
+def get_state_vectors() -> Tuple[np.ndarray, np.ndarray]:
+    global _PROMO_PROFILE_VEC, _COMPLETED_PROFILE_VEC
     if _PROMO_PROFILE_VEC is None:
         embedder = get_embedder()
-        profiles = [PROMO_PROFILE, ACTION_COMPLETED_PROFILE, SOLICITATION_PROFILE]
+        profiles = [PROMO_PROFILE, ACTION_COMPLETED_PROFILE]
         vecs = embedder.encode(profiles)
         _PROMO_PROFILE_VEC = vecs[0].flatten()
         _COMPLETED_PROFILE_VEC = vecs[1].flatten()
-        _SOLICITATION_PROFILE_VEC = vecs[2].flatten()
-    return _PROMO_PROFILE_VEC, _COMPLETED_PROFILE_VEC, _SOLICITATION_PROFILE_VEC
+    return _PROMO_PROFILE_VEC, _COMPLETED_PROFILE_VEC
 
+@lru_cache(maxsize=256)
 def get_category_vector(category_prompt: str) -> np.ndarray:
-    if category_prompt not in _PROMPT_EMBEDDINGS:
-        embedder = get_embedder()
-        _PROMPT_EMBEDDINGS[category_prompt] = embedder.encode(category_prompt).flatten()
-    return _PROMPT_EMBEDDINGS[category_prompt]
-
-def classify_batch(
-    category_prompt: str,
-    emails: List[Dict[str, Any]],
-    w_subj: float = SUBJECT_WEIGHT,
-    w_body: float = BODY_WEIGHT
-) -> Tuple[List[Dict[str, Any]], int]:
-    """
-    Vectorized multi-anchor classification across candidate emails with:
-    1. Single-pass PyTorch encoding for fast tensor throughput.
-    2. Dynamic Metadata Affinity (scales with category commercial affinity alpha).
-    3. Pragmatic State Projection (completed event vs prospective solicitation).
-    4. Dynamic Negative Anchor Masking (preserves intentional promo/coupon categories).
-    5. Full multi-category independence (no cross-category competition).
-    """
-    if not emails:
-        return [], 0
-
-    batch_start = time.time()
     embedder = get_embedder()
-    cat_vec = get_category_vector(category_prompt)
-    neg_vecs = get_negative_vectors() # shape (num_neg, D)
-    v_promo, v_completed, v_solicitation = get_state_vectors()
+    return embedder.encode(category_prompt).flatten()
 
-    # Dynamic commercial affinity alpha for the category prompt
-    promo_affinity = float(cat_vec @ v_promo)
-    affinity_delta = float(np.clip((promo_affinity - PROMOTIONAL_AFFINITY_BASELINE) / 0.15, -1.0, 1.0))
-
-    # Dynamic negative anchor masking:
-    # If the user's category specifically intends to collect content in an anchor's domain
-    # (e.g. Coupons & Deals overlaps with commercial marketing anchor), mask it out so it isn't penalized.
-    anchor_affinities = neg_vecs @ cat_vec
-    active_mask = anchor_affinities < ANCHOR_MASK_THRESHOLD
-    has_active_neg = bool(np.any(active_mask))
-    active_neg_vecs = neg_vecs[active_mask] if has_active_neg else None
-
-    # 1. Prepare texts for vectorized encoding
+def embed_emails(emails: List[Dict[str, Any]]):
+    """Embed subject and snippet texts once. Returns (subj_vecs, snippet_vecs)."""
+    embedder = get_embedder()
     subj_texts = []
-    body_texts = []
+    snippet_texts = []
     for e in emails:
         sender = (e.get("sender") or "").strip()
         subject = (e.get("subject") or "").strip()
         snippet = (e.get("snippet") or "").strip()
-
-        # Include sender in subject text for sender authority context
         if sender and subject:
             s_text = f"{sender} - {subject}"
         elif subject:
@@ -119,42 +77,46 @@ def classify_batch(
             s_text = sender
         else:
             s_text = "Empty subject"
-
         subj_texts.append(s_text)
-        body_texts.append(snippet if snippet else s_text)
-
-    # 2. Batch vectorization (combined in a single PyTorch forward pass)
+        snippet_texts.append(snippet if snippet else s_text)
     n = len(emails)
-    combined_texts = subj_texts + body_texts
-    combined_vecs = embedder.encode(combined_texts) # shape (2N, D)
-    subj_vecs = combined_vecs[:n]
-    body_vecs = combined_vecs[n:]
+    combined_vecs = embedder.encode(subj_texts + snippet_texts)
+    return combined_vecs[:n], combined_vecs[n:]
 
-    # 3. Vectorized positive similarities via dot product
-    s_subjs = subj_vecs @ cat_vec          # shape (N,)
-    s_bodys = body_vecs @ cat_vec          # shape (N,)
-    raw_sims = (w_subj * s_subjs) + (w_body * s_bodys) # shape (N,)
 
-    # 4. Pragmatic state projection (Completed vs Solicitation)
-    s_comp = subj_vecs @ v_completed
-    s_sol = subj_vecs @ v_solicitation
-    state_biases = s_comp - s_sol          # shape (N,)
+def classify_with_vectors(
+    category_prompt: str,
+    emails: List[Dict[str, Any]],
+    subj_vecs: np.ndarray,
+    snippet_vecs: np.ndarray,
+    w_subj: float = SUBJECT_WEIGHT,
+    w_snippet: float = BODY_WEIGHT
+) -> List[Dict[str, Any]]:
+    """Score pre-embedded emails against one label. No embedding happens here."""
+    cat_vec = get_category_vector(category_prompt)
+    neg_vecs = get_negative_vectors()
+    v_promo, v_completed = get_state_vectors()
 
-    # 5. Active negative anchor checks
+    promo_affinity = float(cat_vec @ v_promo)
+    affinity_delta = float(np.clip((promo_affinity - PROMOTIONAL_AFFINITY_BASELINE) / 0.15, -1.0, 1.0))
+
+    anchor_affinities = neg_vecs @ cat_vec
+    active_mask = anchor_affinities < ANCHOR_MASK_THRESHOLD
+    has_active_neg = bool(np.any(active_mask))
+    active_neg_vecs = neg_vecs[active_mask] if has_active_neg else None
+
+    n = len(emails)
+    raw_sims = (w_subj * (subj_vecs @ cat_vec)) + (w_snippet * (snippet_vecs @ cat_vec))
+    state_biases = (subj_vecs @ v_completed) - (subj_vecs @ v_promo)
+
     if has_active_neg:
-        neg_subj_matrix = subj_vecs @ active_neg_vecs.T  # shape (N, active_M)
-        neg_body_matrix = body_vecs @ active_neg_vecs.T
         max_negs = np.maximum(
-            neg_subj_matrix.max(axis=1),
-            neg_body_matrix.max(axis=1)
-        ) # shape (N,)
+            (subj_vecs @ active_neg_vecs.T).max(axis=1),
+            (snippet_vecs @ active_neg_vecs.T).max(axis=1)
+        )
     else:
         max_negs = np.zeros(n, dtype=np.float32)
 
-    batch_latency_ms = max(1, int((time.time() - batch_start) * 1000))
-    per_item_latency = round(batch_latency_ms / len(emails), 1)
-
-    # 6. Synthesize decisions dynamically
     results = []
     for i, e in enumerate(emails):
         raw_sim = float(raw_sims[i])
@@ -162,59 +124,65 @@ def classify_batch(
         state_bias = float(state_biases[i])
         is_promotional = bool(e.get("is_promotional", False))
 
-        # Dynamic adjustments:
-        # 1. Promotional metadata (Gmail CATEGORY_PROMOTIONS):
-        # - In non-promotional categories (affinity_delta < 0, e.g. Orders, Job Apps), apply discount
-        # - In promotional categories (affinity_delta > 0, e.g. Coupons, Deals), apply positive boost
-        # Non-promotional emails (real jobs, bank alerts, receipts) get ZERO penalty.
         if is_promotional:
-            meta_adj = METADATA_PROMO_WEIGHT if affinity_delta > 0 else -METADATA_PROMO_WEIGHT
+            meta_adj = METADATA_PROMO_WEIGHT * affinity_delta
         else:
             meta_adj = 0.0
 
-        # 2. Pragmatic state bias (Completed vs Solicitation offer):
-        # Only applies a minor offset if an email is already marked promotional
         state_adj = 0.0
-        if is_promotional:
-            if affinity_delta < 0 and state_bias < 0:
-                state_adj = -min(SOLICITATION_PENALTY_WEIGHT, -state_bias * 0.4)
-            elif affinity_delta > 0 and state_bias < 0:
-                state_adj = min(SOLICITATION_PENALTY_WEIGHT, -state_bias * 0.4)
+        if is_promotional and state_bias < 0:
+            state_adj = affinity_delta * min(SOLICITATION_PENALTY_WEIGHT, -state_bias * 0.4)
 
         effective_score = raw_sim + meta_adj + state_adj
 
-        # Negative noise filter rule:
-        # Triggers only if an unmasked negative anchor heavily dominates
         is_noise = False
         if has_active_neg:
             is_noise = bool((max_neg >= NEGATIVE_NOISE_FLOOR) and (max_neg >= effective_score + NEGATIVE_MARGIN))
 
         is_match = bool((effective_score >= SEMANTIC_MATCH_THRESHOLD) and not is_noise)
 
-        # Confidence calibration (0.05 to 0.99)
-        if is_match:
-            conf = round(min(0.99, 0.50 + ((effective_score - SEMANTIC_MATCH_THRESHOLD) / 0.40) * 0.49), 2)
-        elif is_noise:
-            conf = round(max(0.05, 0.35 - (max_neg - effective_score) * 0.30), 2)
-        else:
-            norm_sim = max(0.0, effective_score)
-            threshold_denom = max(SEMANTIC_MATCH_THRESHOLD, 0.01)
-            conf = round(max(0.05, (norm_sim / threshold_denom) * 0.49), 2)
-
         results.append({
             "id": e.get("id", f"item-{i}"),
             "is_match": is_match,
-            "confidence": conf,
+            "effective_score": round(effective_score, 4),
             "raw_similarity": round(raw_sim, 4),
             "negative_similarity": round(max_neg, 4),
             "is_noise": is_noise,
             "promo_affinity": round(promo_affinity, 4),
             "state_bias": round(state_bias, 4),
-            "source": "sentence-transformer",
-            "latency_ms": per_item_latency
         })
 
-    return results, batch_latency_ms
+    return results
+
+
+def classify_batch(
+    category_prompt: str,
+    emails: List[Dict[str, Any]],
+    w_subj: float = SUBJECT_WEIGHT,
+    w_snippet: float = BODY_WEIGHT
+) -> List[Dict[str, Any]]:
+    """One label against many emails. Embeds the emails, then scores."""
+    if not emails:
+        return []
+    subj_vecs, snippet_vecs = embed_emails(emails)
+    return classify_with_vectors(category_prompt, emails, subj_vecs, snippet_vecs, w_subj, w_snippet)
+
+
+def classify_labels(
+    category_prompts: List[str],
+    emails: List[Dict[str, Any]],
+    w_subj: float = SUBJECT_WEIGHT,
+    w_snippet: float = BODY_WEIGHT
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Many labels against many emails. Embeds the emails ONCE, scores each label."""
+    if not emails:
+        return {prompt: [] for prompt in category_prompts}
+    subj_vecs, snippet_vecs = embed_emails(emails)
+    return {
+        prompt: classify_with_vectors(prompt, emails, subj_vecs, snippet_vecs, w_subj, w_snippet)
+        for prompt in category_prompts
+    }
+
 
 def zero_shot_predict(
     category_prompt: str,
@@ -222,11 +190,11 @@ def zero_shot_predict(
     subject: str = "",
     snippet: str = "",
     is_promotional: bool = False
-) -> Tuple[bool, float, str, float]:
+) -> bool:
     """Single-item helper that uses the multi-anchor engine."""
-    results, _ = classify_batch(
+    results = classify_batch(
         category_prompt,
         [{"id": "single", "sender": sender, "subject": subject, "snippet": snippet, "is_promotional": is_promotional}]
     )
     res = results[0]
-    return res["is_match"], res["confidence"], res["source"], res["latency_ms"]
+    return res["is_match"]
