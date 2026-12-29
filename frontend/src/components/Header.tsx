@@ -160,7 +160,7 @@ export function Header({
                     <span>Recent scan</span>
                     <span className="text-[10px] font-mono text-gray-600">100 emails</span>
                   </div>
-                  <span className="text-[11px] text-gray-500">Quick check (~3–5 sec)</span>
+                  <span className="text-[11px] text-gray-500">Quick check (up to 20 sec the first time)</span>
                 </button>
 
                 <button
@@ -174,7 +174,7 @@ export function Header({
                     <span>Deeper scan</span>
                     <span className="text-[10px] font-mono text-gray-700 font-semibold">500 emails</span>
                   </div>
-                  <span className="text-[11px] text-gray-500">More past emails (~12 sec)</span>
+                  <span className="text-[11px] text-gray-500">More past emails (about 2 min the first time)</span>
                 </button>
               </div>
             </>

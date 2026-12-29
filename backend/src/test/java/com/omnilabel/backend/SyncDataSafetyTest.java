@@ -270,4 +270,29 @@ class SyncDataSafetyTest {
         verify(ml, atLeastOnce()).trainLabel(anyString(), anyList(), anyList(), anyList(), anyList(), versions.capture());
         return versions.getAllValues();
     }
+
+    @Test
+    void aRateLimitedSyncSlowsDownAndMissesNothing() {
+        storedAndTagged("match-seed", true);
+        for (int i = 0; i < 12; i++) gmail.addMessage("match-" + i, "INBOX");
+        gmail.rateLimitedReads.set(4);
+
+        SyncProgressEvent done = syncAndGetFinalEvent();
+
+        assertEquals(0, done.failedCount());
+        assertEquals(13, labeledRepo.countBySmartLabelId(jobs.getId()));
+    }
+
+    @Test
+    void cancellingASyncStopsDownloading() {
+        storedAndTagged("match-seed", true);
+        for (int i = 0; i < 90; i++) gmail.addMessage("match-" + i, "INBOX");
+        java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+
+        service.syncLabelWithProgress(jobs.getId(), 100, 25, e -> {
+            if ("progress".equals(e.type())) cancelled.set(true);
+        }, cancelled::get);
+
+        assertTrue(gmail.reads.get() < 80, "read " + gmail.reads.get());
+    }
 }

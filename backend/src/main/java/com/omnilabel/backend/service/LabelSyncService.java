@@ -795,7 +795,9 @@ public class LabelSyncService {
                                     alreadyStored[0] + evaluated[0],
                                     currentTotalMatchedArr[0],
                                     scanTarget[0],
-                                    "Downloading candidate batch from Gmail...",
+                                    gmailClient.pausedSeconds() > 0
+                                            ? "Gmail asked us to slow down. Continuing in " + gmailClient.pausedSeconds() + " seconds..."
+                                            : "Downloading emails at the speed Gmail allows...",
                                     "Gmail Sync",
                                     false,
                                     0.0,
@@ -803,7 +805,8 @@ public class LabelSyncService {
                                     null
                             ));
                         }
-                    }
+                    },
+                    isCancelled
             );
 
             failed[0] += fetchFailures;

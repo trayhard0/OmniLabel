@@ -37,6 +37,10 @@ class FakeGmail extends HttpTransport {
     final Map<String, java.time.Instant> received = new ConcurrentHashMap<>();
     /** How many messages one list response holds, to exercise paging. */
     volatile int pageSize = 500;
+    /** This many upcoming reads of single messages fail with Google's per-user rate limit error. */
+    final java.util.concurrent.atomic.AtomicInteger rateLimitedReads = new java.util.concurrent.atomic.AtomicInteger();
+    /** How many single messages were read. */
+    final java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
     /** Every request fails, as when the computer is offline. */
     volatile boolean offline = false;
     /** Reads work but adding or removing labels fails. */
@@ -136,6 +140,12 @@ class FakeGmail extends HttpTransport {
         if (method.equals("GET")) {
             Set<String> set = messages.get(id);
             if (set == null) return error(404, "Not Found");
+            if (rateLimitedReads.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                return response(403, GSON.toJson(Map.of("error", Map.of("code", 403, "message", "User Rate Limit Exceeded",
+                        "errors", List.of(Map.of("domain", "usageLimits", "reason", "userRateLimitExceeded",
+                                "message", "User Rate Limit Exceeded"))))));
+            }
+            reads.incrementAndGet();
             if (unreadable.contains(id)) return error(400, "backend error");
             Map<String, Object> msg = new java.util.HashMap<>(Map.of(
                     "id", id, "snippet", "Body " + id, "internalDate", String.valueOf(receivedAt(id).toEpochMilli()),

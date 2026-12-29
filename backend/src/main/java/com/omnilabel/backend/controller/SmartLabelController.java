@@ -336,7 +336,7 @@ public class SmartLabelController {
     public SseEmitter syncStream(@PathVariable Long id,
                                  @RequestParam(defaultValue = "100") int maxCandidates,
                                  @RequestParam(defaultValue = "25") int targetMatches) {
-        SseEmitter emitter = new SseEmitter(300_000L); // 5-minute timeout for extended deep syncs
+        SseEmitter emitter = new SseEmitter(1_800_000L); // 30 minutes, because Gmail limits how fast a first sync can go
         java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
         emitter.onCompletion(() -> cancelled.set(true));
         emitter.onTimeout(() -> cancelled.set(true));
