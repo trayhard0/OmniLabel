@@ -43,6 +43,10 @@ def load(old_labels: bool, distinct: bool) -> dict:
         emails = [{**e, **final[e["id"]]} for e in emails]
     if distinct:
         emails = list({(e["sender"], e["subject"], e["snippet"]): e for e in reversed(emails)}.values())[::-1]
+    return prepare(emails)
+
+
+def prepare(emails: list) -> dict:
     labels = sorted({l for e in emails for l in e["labels"]})
     dense = label_model.embed_dense_fields(emails)
     return {
@@ -66,9 +70,9 @@ def split(ds: dict, seed: int, unseen_senders: bool) -> dict:
     return {"ti": ti, "hi": hi}
 
 
-def predict(ds: dict, sp: dict, one_label: bool = False) -> list:
+def predict(ds: dict, sp: dict, one_label: bool = False, examples: int = 10) -> list:
     """one_label: the user tracks a single label, so no other label's examples act as negatives."""
-    draws = make_seed_draws({"s": sp}, ds["req"], 10, len(ds["labels"]), config.LABEL_MODEL_SAMPLED_NEG_TARGET)["s"]
+    draws = make_seed_draws({"s": sp}, ds["req"], examples, len(ds["labels"]), config.LABEL_MODEL_SAMPLED_NEG_TARGET)["s"]
     other = None if one_label else config.LABEL_MODEL_OTHER_LABEL_COSINE_CUTOFF
     return eval_config(ds, ds["dense"], ds["feat"], ds["sim"], draws, sp["hi"], config.LABEL_MODEL_C,
                        "balanced", config.LABEL_MODEL_NEG_POS_COSINE_CUTOFF, other)

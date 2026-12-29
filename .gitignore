@@ -56,3 +56,6 @@ ml-service/benchmark/frozen_emails2.json
 
 # Per-email labels (contain Gmail message IDs)
 ml-service/benchmark/private/
+
+# Public Enron emails, rebuilt by benchmark/build_enron.py (real people, so not redistributed here)
+ml-service/benchmark/enron/

@@ -21,6 +21,37 @@ and the review rows average 3; every split uses 10 random picks of examples.
   did not change; the labels did, including more emails marked optional.
 - Application updates is optional on 312 emails, which flatters its precision.
 
+The review rows (5 examples, with or without answers) use a different solver from the app. In a
+spot check the two agreed to within 0.01.
+
+## Second Benchmark: Enron
+
+2,500 emails from seven Enron employees, labeled by the folders they sorted their own mail into
+(10 folders each, 70 in all). These are the seven mailboxes used by
+[Bekkerman, McCallum and Huang (2004)](https://maroo.cs.umass.edu/pub/web/getpdf.php?id=562). Each person
+is a separate inbox. The settings were not changed for this data, and the sampling rules in
+`build_enron.py` were fixed before scoring. Averages over 5 splits (review rows: 3), 10 random picks each.
+
+| Setup | Familiar senders (P / R) | Unseen senders (P / R) |
+| --- | --- | --- |
+| Same-sender rule, 10 examples | 0.431 / 0.447 | cannot work |
+| 5 examples per folder | 0.897 / 0.222 | 0.863 / 0.072 |
+| **10 examples per folder** | **0.852 / 0.360** | 0.810 / 0.148 |
+| 5 examples + 40 yes/no answers per folder | 0.847 / 0.492 | 0.760 / 0.227 |
+| All training emails (70%) | 0.782 / 0.701 | 0.640 / 0.432 |
+
+- **Precision carries over, recall does not.** Suggestions stay about 85% correct, but the model finds
+  36% of a folder's emails instead of 74% on the personal inbox.
+- **Too few examples is a large part of it.** Trained on everything available, recall reaches 0.701.
+- **Broad folders are hardest.** A general "logistics" folder (127 emails) has recall 0.045, while the
+  automated "schedule_crawler" folder has 0.978.
+- Folders are a harsh answer key: an email normally sits in one folder even when it fits two, and
+  there are no optional labels. Recall by person ranges from 0.149 to 0.647.
+- With about 250 training emails per person, 40 answers cover a sixth of the pool, which helps that row.
+- The paper's scores are not comparable: it measures accuracy with far more training email.
+
+## Earlier Experiments
+
 Everything below was measured with the earlier labels, and is kept because it is how the settings were chosen.
 
 ## Evaluation Protocol
@@ -103,7 +134,7 @@ The Quick Review queue presents 5 unverified candidates per batch: **3 borderlin
 - **Unseen senders**: Cold `k=10` recall drops on broad sender-diverse labels (`job alerts`, `promotional emails`) when no sender from the holdout appears in the initial examples.
 - **Fine-grained overlap**: Sub-labels sharing vocabulary (`application rejections`, `application updates`, `assessments and interviews`) account for most false positives until explicit user rejections accumulate.
 - **Multi-label cross-negatives**: Using other labels' examples as soft negatives works well on disjoint labels (`frozen1000`) but can include occasional multi-label overlaps on coarser categories (`frozen250`); the `0.75` cosine cutoff limits poisoning without removing hard negatives.
-- **Single-user dataset**: All reported metrics are measured on one inbox's local evaluation splits.
+- **Single-user dataset**: The personal-inbox metrics come from one inbox. The Enron benchmark covers seven more people, but only work email from around 2000.
 
 ## Reproducing
 
@@ -114,6 +145,9 @@ cd ml-service
 # Current results
 .\.venv\Scripts\python.exe benchmark\measure.py --senders familiar
 .\.venv\Scripts\python.exe benchmark\measure.py --senders unseen
+# Enron (the first build downloads 443 MB)
+.\.venv\Scripts\python.exe benchmark\build_enron.py
+.\.venv\Scripts\python.exe benchmark\measure_enron.py
 # Earlier experiments
 .\.venv\Scripts\python.exe benchmark\eval_label_model.py
 .\.venv\Scripts\python.exe benchmark\ablation_study.py --stage 1
