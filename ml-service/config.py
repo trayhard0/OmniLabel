@@ -29,7 +29,7 @@ LABEL_MODEL_WORD_WEIGHT = float(os.getenv("LABEL_MODEL_WORD_WEIGHT", "0.5"))
 LABEL_MODEL_WORD_N_FEATURES = int(os.getenv("LABEL_MODEL_WORD_N_FEATURES", str(2**15)))
 
 # Zero-shot fallback (classifier.py) - used only when a label has too few examples to train.
-# Raised from 0.22 -> 0.34 from frozen benchmark sweep
+# Raised from 0.22 -> 0.34 from frozen benchmark sweep:
 # frozen250 FP 191->52 (P 0.454->0.609), frozen1000 FP 1600->147 (P 0.285->0.690).
 SEMANTIC_MATCH_THRESHOLD = float(os.getenv("SEMANTIC_MATCH_THRESHOLD", "0.34"))
 SUBJECT_WEIGHT = float(os.getenv("SUBJECT_WEIGHT", "0.60"))

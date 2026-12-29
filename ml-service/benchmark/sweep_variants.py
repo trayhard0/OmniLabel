@@ -5,10 +5,10 @@ Evaluates on BOTH splits:
   - stratified (175 tuning / 75 holdout, seed 42)
   - sender_disjoint (whole sender groups assigned to holdout, seed 42)
 
-PRODUCT-REALISTIC vs CEILING KEY:
-  [REALISTIC]  Uses k<=30 anchors (or user-provided examples), dual-path content
+Product-realistic vs ceiling key:
+  [realistic]  Uses k<=30 anchors (or user-provided examples), dual-path content
                fallback, negative anchors, or generic email metadata flags.
-  [CEILING]    Uses ALL tuning positives and/or ground-truth tuning negatives
+  [ceiling]    Uses all tuning positives and/or ground-truth tuning negatives
                (all-positives anchor bank, supervised LR/SVC, kNN, full centroid,
                or ensemble mixing supervised LR probabilities).
 
@@ -22,8 +22,8 @@ Variants:
       10 maximin diverse negative anchors per label.
   (4) Supervised ceilings: LogisticRegression, LinearSVC, cosine kNN (k=1/3/5),
       and full positive centroid cosine z.
-  (5) Ensembles: rank-normalized anchor-z + supervised LR prob [CEILING];
-      anchor-z + Gmail promo flag bonus in [0.5, 1.0, 1.5] z [REALISTIC].
+  (5) Ensembles: rank-normalized anchor-z + supervised LR prob [ceiling];
+      anchor-z + Gmail promo flag bonus in [0.5, 1.0, 1.5] z [realistic].
 
 Run from ml-service/ with the venv active:
     python benchmark/sweep_variants.py
@@ -463,7 +463,7 @@ def main() -> None:
         p_sim, c_sim = get_sims(w)
         w_tag = f"{w[0]:.2f}/{w[1]:.2f}/{w[2]:.2f}"
         for k_spec in K_GRID:
-            tag = "[CEILING]" if k_spec == "all" else "[REALISTIC]"
+            tag = "[ceiling]" if k_spec == "all" else "[realistic]"
             z_by_split: Dict[str, np.ndarray] = {}
             for sn, ti, hi in splits:
                 anc = pick_anchors_k(p_sim, c_sim, truth, ti, k_spec)
@@ -503,7 +503,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     c_pair_sim, c_prompt_sim = get_sims(CONTENT_WEIGHTS)
     for k_spec in (10, "all"):
-        tag = "[CEILING]" if k_spec == "all" else "[REALISTIC]"
+        tag = "[ceiling]" if k_spec == "all" else "[realistic]"
         dp_z_by_split: Dict[str, np.ndarray] = {}
         for sn, ti, hi in splits:
             c_anc = pick_anchors_k(c_pair_sim, c_prompt_sim, truth, ti, k_spec)
@@ -557,7 +557,7 @@ def main() -> None:
         for thr in Z_THRS:
             record_variant(
                 f"(3) neganc a={alpha:.2f} z>={thr:.2f}",
-                "[REALISTIC]",
+                "[realistic]",
                 {
                     sn: (base_z_k10[sn] - alpha * neg_z_by_split[sn]) >= thr
                     for sn, _, _ in splits
@@ -594,7 +594,7 @@ def main() -> None:
             for thr in PROB_THRS:
                 record_variant(
                     f"(4) sup-LR({w_tag}) C={C} p>={thr:.1f}",
-                    "[CEILING]",
+                    "[ceiling]",
                     {sn: probs_by_split[sn] >= thr for sn, _, _ in splits},
                     splits,
                     truth,
@@ -619,7 +619,7 @@ def main() -> None:
             for thr in SVC_THRS:
                 record_variant(
                     f"(4) sup-SVC({w_tag}) C={C} z>={thr:.1f}",
-                    "[CEILING]",
+                    "[ceiling]",
                     {sn: z_by_split[sn] >= thr for sn, _, _ in splits},
                     splits,
                     truth,
@@ -646,7 +646,7 @@ def main() -> None:
             for thr in v_thrs:
                 record_variant(
                     f"(4) kNN({w_tag}) k={knn_k} v>={thr:.2f}",
-                    "[CEILING]",
+                    "[ceiling]",
                     {sn: votes_by_split[sn] >= thr for sn, _, _ in splits},
                     splits,
                     truth,
@@ -670,7 +670,7 @@ def main() -> None:
         for thr in CENTROID_Z_THRS:
             record_variant(
                 f"(4) centroid({w_tag}) z>={thr:.2f}",
-                "[CEILING]",
+                "[ceiling]",
                 {sn: cent_z_by_split[sn] >= thr for sn, _, _ in splits},
                 splits,
                 truth,
@@ -680,7 +680,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     # (5) Ensembles
     # ------------------------------------------------------------------
-    # 5a: average rank-normalized anchor-z (k=10) + supervised LR prob [CEILING]
+    # 5a: average rank-normalized anchor-z (k=10) + supervised LR prob [ceiling]
     ens_scores: Dict[str, np.ndarray] = {}
     for sn, _, _ in splits:
         az = base_z_k10[sn]
@@ -692,14 +692,14 @@ def main() -> None:
     for thr in ENS_THRS:
         record_variant(
             f"(5) ens(rankAnc+rankSupLR) >={thr:.2f}",
-            "[CEILING]",
+            "[ceiling]",
             {sn: ens_scores[sn] >= thr for sn, _, _ in splits},
             splits,
             truth,
             registry,
         )
 
-    # 5b: anchor-z (k=10) + Gmail promo flag bonus in z for promo label [REALISTIC]
+    # 5b: anchor-z (k=10) + Gmail promo flag bonus in z for promo label [realistic]
     for bonus in FLAG_BONUSES:
         for thr in Z_THRS:
             preds_fb: Dict[str, np.ndarray] = {}
@@ -709,7 +709,7 @@ def main() -> None:
                 preds_fb[sn] = z_mod >= thr
             record_variant(
                 f"(5) anc+pflag_bonus={bonus:.1f} z>={thr:.2f}",
-                "[REALISTIC]",
+                "[realistic]",
                 preds_fb,
                 splits,
                 truth,
