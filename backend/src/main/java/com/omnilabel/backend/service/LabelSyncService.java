@@ -19,6 +19,8 @@ import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
@@ -61,6 +63,8 @@ public class LabelSyncService {
     public static final int CLIFF_TARGET = 40;
     private static final int SAMPLED_NEG_TARGET = 200;
     private static final int SYNC_DIFF_MAX_CHECK = 30;
+    /** Stop calling ml-service after this many failed batches in a row, so an outage cannot stall a sync. */
+    private static final int MAX_CONSECUTIVE_BATCH_FAILURES = 2;
 
     @PostConstruct
     public void warmupCache() {
@@ -211,7 +215,7 @@ public class LabelSyncService {
 
         int nextVersion = label.getModelVersion() + 1;
         MlClient.TrainLabelResponse resp = mlClient.trainLabel(
-                label.getSlug(),
+                modelKey(label),
                 positives,
                 explicitNegatives,
                 sampledNegatives,
@@ -239,38 +243,92 @@ public class LabelSyncService {
         return resp.applied();
     }
 
+    /** Key for a label's model in ml-service. IDs are never reused, unlike slugs. */
+    private static String modelKey(SmartLabel label) {
+        return "label-" + label.getId();
+    }
+
     /**
-     * Detect user unlabels performed directly inside Gmail by inspecting existing labeled
-     * messages. Deleted (404) or trashed messages yield NO signal and are never added to
-     * IgnoredEmail. Returns true if any unlabel was recorded (caller should retrain).
+     * Tag emails in Gmail in the background and record which ones Gmail accepted. Anything that
+     * fails stays pending and is retried by the next sync. Waits for the current transaction to
+     * commit so the rows are visible when the result is recorded.
      */
-    private boolean reconcileGmailUnlabels(SmartLabel label) {
-        String gmailLabelId = gmailClient.findLabelId(label.getGmailLabelName());
+    private void tagInGmailAsync(SmartLabel label, Collection<String> messageIds) {
+        Long labelId = label.getId();
+        String gmailLabel = label.getGmailLabelName();
+        List<String> ids = List.copyOf(messageIds);
+        Runnable submit = () -> GMAIL_TAGGING_POOL.submit(() -> {
+            try {
+                tagInGmail(labelId, gmailLabel, ids);
+            } catch (Exception e) {
+                log.warn("Tagging in Gmail failed for '{}', will retry on next sync: {}", gmailLabel, e.getMessage());
+            }
+        });
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    submit.run();
+                }
+            });
+        } else {
+            submit.run();
+        }
+    }
+
+    private void tagInGmail(Long labelId, String gmailLabel, Collection<String> messageIds) {
+        if (messageIds.isEmpty()) return;
+        Set<String> tagged = gmailClient.batchAddLabel(new ArrayList<>(messageIds), gmailLabel);
+        if (!tagged.isEmpty()) {
+            labeledEmailRepository.setGmailTagged(labelId, tagged, true);
+        }
+    }
+
+    /**
+     * Bring Gmail and the DB back in line before a sync:
+     *   1. If the whole Gmail label is gone, queue its emails for re-tagging.
+     *   2. Retry tags Gmail has not accepted yet.
+     *   3. Record emails the user unlabeled in Gmail as rejections.
+     * Only a message Gmail confirms is present without the label counts as an unlabel.
+     * Returns true if any unlabel was recorded (caller should retrain).
+     */
+    private boolean reconcileGmailUnlabels(SmartLabel label) throws Exception {
+        List<LabeledEmail> existing = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(label.getId());
+        String gmailLabelId = gmailClient.fetchLabelId(label.getGmailLabelName());
         if (gmailLabelId == null) {
+            List<String> ids = existing.stream().map(LabeledEmail::getId).toList();
+            if (!ids.isEmpty()) {
+                // Mark pending before recreating the label, so a failed re-tag cannot look like an unlabel
+                labeledEmailRepository.setGmailTagged(label.getId(), ids, false);
+            }
+            gmailClient.ensureLabelExists(label.getGmailLabelName());
+            tagInGmail(label.getId(), label.getGmailLabelName(), ids);
             return false;
         }
-        List<LabeledEmail> existing = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(label.getId());
+        tagInGmail(label.getId(), label.getGmailLabelName(),
+                existing.stream().filter(le -> !le.isGmailTagged()).map(LabeledEmail::getId).toList());
+
         int checked = 0;
         boolean changed = false;
         for (LabeledEmail le : existing) {
             if (checked >= SYNC_DIFF_MAX_CHECK) break;
-            if (le.isExample()) continue;
+            if (le.isExample() || !le.isGmailTagged()) continue;
             checked++;
-            Optional<List<String>> currentLabelsOpt = gmailClient.getMessageLabelIds(le.getId());
-            if (currentLabelsOpt.isEmpty()) {
-                // Deleted (404) or trashed -> NO negative signal
-                continue;
-            }
-            if (!currentLabelsOpt.get().contains(gmailLabelId)) {
-                if (!ignoredEmailRepository.existsByEmailIdAndSmartLabelId(le.getId(), label.getId())) {
-                    ignoredEmailRepository.save(new IgnoredEmail(le.getId(), label.getId()));
-                }
+            GmailClient.MessageState state = gmailClient.getMessageState(le.getId());
+            if (state.status() == GmailClient.MessageState.Status.PRESENT && !state.labelIds().contains(gmailLabelId)) {
+                recordRejection(le.getId(), label.getId());
                 labeledEmailRepository.delete(le);
                 changed = true;
                 log.info("Sync-diff detected Gmail unlabel for {} under '{}'", le.getId(), label.getName());
             }
         }
         return changed;
+    }
+
+    private void recordRejection(String messageId, Long labelId) {
+        if (!ignoredEmailRepository.existsByEmailIdAndSmartLabelId(messageId, labelId)) {
+            ignoredEmailRepository.save(new IgnoredEmail(messageId, labelId));
+        }
     }
 
     private static MlClient.EmailBatchItem toBatchItem(CachedEmail ce) {
@@ -443,11 +501,10 @@ public class LabelSyncService {
                         .collect(Collectors.toSet())
         );
 
-        // Ensure the label is created in Gmail now that the user has triggered a sync
+        // Line up with Gmail first. This also creates the Gmail label on the first sync.
         String gmailLabelName = label.getGmailLabelName();
         try {
-            gmailClient.ensureLabelExists(gmailLabelName);
-            // Detect any manual unlabels done directly inside Gmail (delete/trash = no signal)
+            // Retry pending tags and detect manual unlabels done directly inside Gmail
             if (reconcileGmailUnlabels(label)) {
                 ignoredIds.clear();
                 ignoredEmailRepository.findBySmartLabelId(label.getId())
@@ -475,7 +532,7 @@ public class LabelSyncService {
                     null,
                     false,
                     0.0,
-                    usesTrainedModel(label.getId()) ? "label-lr" : "zero-shot",
+                    "label-lr",
                     "Searching Gmail candidates..."
             ));
         }
@@ -484,6 +541,8 @@ public class LabelSyncService {
         int[] evaluated = new int[]{0};
         int[] matched = new int[]{0};
         int[] alreadyStored = new int[]{0};
+        int[] failed = new int[]{0};
+        int[] consecutiveFailures = new int[]{0};
         int[] currentTotalMatchedArr = new int[]{currentTotalMatched};
         int[] queryCountArr = new int[]{0};
         int[] fallbackCountArr = new int[]{0};
@@ -497,55 +556,37 @@ public class LabelSyncService {
 
         Consumer<List<EmailDto>> flushBatch = (batchToProcess) -> {
             if (batchToProcess.isEmpty() || isCancelled.getAsBoolean()) return;
+            if (consecutiveFailures[0] >= MAX_CONSECUTIVE_BATCH_FAILURES) {
+                failed[0] += batchToProcess.size();
+                batchToProcess.clear();
+                return;
+            }
+            int evaluatedBefore = evaluated[0];
             try {
                 List<MlClient.EmailBatchItem> items = batchToProcess.stream()
                         .map(d -> new MlClient.EmailBatchItem(d.id(), d.from(), d.subject(), d.snippet(), d.isPromotional()))
                         .toList();
 
-                boolean useTrained = usesTrainedModel(label.getId());
                 Map<String, Boolean> matchMap = new HashMap<>();
                 Map<String, Double> scoreMap = new HashMap<>();
                 Map<String, String> detailMap = new HashMap<>();
-                double batchLatencyMs = 0.0;
-                String auditSource = useTrained ? "label-lr" : "zero-shot";
+                String auditSource = "label-lr";
 
-                if (useTrained) {
-                    MlClient.TrainedClassifyResponse tResp;
-                    try {
-                        tResp = mlClient.classifyTrained(label.getSlug(), items);
-                    } catch (MlClient.LabelNotTrainedException nte) {
-                        // HTTP 404 recovery: retrain from DB and retry once
-                        log.info("404 from ml-service for '{}'; retraining from DB...", label.getSlug());
-                        boolean trained = retrainLabel(label.getId());
-                        tResp = trained ? mlClient.classifyTrained(label.getSlug(), items) : null;
+                MlClient.TrainedClassifyResponse tResp;
+                try {
+                    tResp = mlClient.classifyTrained(modelKey(label), items);
+                } catch (MlClient.LabelNotTrainedException nte) {
+                    // ml-service restarted and lost its models: retrain from DB and retry once
+                    log.info("ml-service has no model for '{}'; retraining from DB...", label.getName());
+                    if (!retrainLabel(label.getId())) {
+                        throw new IllegalStateException("label could not be trained");
                     }
-                    if (tResp != null && tResp.results() != null) {
-                        batchLatencyMs = tResp.embed_and_score_ms();
-                        for (MlClient.TrainedItemResult r : tResp.results()) {
-                            matchMap.put(r.id(), r.is_match());
-                            scoreMap.put(r.id(), r.score());
-                            detailMap.put(r.id(), String.format("Score: %.3f (thr %.2f)", r.score(), tResp.threshold_used()));
-                        }
-                    } else {
-                        useTrained = false;
-                        auditSource = "zero-shot";
-                    }
+                    tResp = mlClient.classifyTrained(modelKey(label), items);
                 }
-
-                if (!useTrained) {
-                    MlClient.BatchClassifyResponse zResp = mlClient.classifyBatchWithTiming(
-                            label.getSlug(),
-                            label.getPrompt(),
-                            items
-                    );
-                    batchLatencyMs = zResp.embed_and_score_ms();
-                    for (MlClient.BatchItemResult r : zResp.results()) {
-                        matchMap.put(r.id(), r.is_match());
-                        scoreMap.put(r.id(), r.effective_score());
-                        detailMap.put(r.id(), r.is_noise()
-                                ? "Filtered (negative anchor)"
-                                : String.format("Sim: %.3f", r.effective_score()));
-                    }
+                for (MlClient.TrainedItemResult r : tResp.results()) {
+                    matchMap.put(r.id(), r.is_match());
+                    scoreMap.put(r.id(), r.score());
+                    detailMap.put(r.id(), String.format("Score: %.3f (thr %.2f)", r.score(), tResp.threshold_used()));
                 }
 
                 for (EmailDto dto : batchToProcess) {
@@ -609,7 +650,10 @@ public class LabelSyncService {
                         ));
                     }
                 }
+                consecutiveFailures[0] = 0;
             } catch (Exception e) {
+                consecutiveFailures[0]++;
+                failed[0] += batchToProcess.size() - (evaluated[0] - evaluatedBefore);
                 log.warn("Error processing batch of {} emails for label {}: {}", batchToProcess.size(), label.getName(), e.getMessage());
             } finally {
                 batchToProcess.clear();
@@ -617,7 +661,7 @@ public class LabelSyncService {
         };
 
         try {
-            gmailClient.streamRecentEmails(
+            int fetchFailures = gmailClient.streamRecentEmails(
                     maxCandidates,
                     label.getGmailQuery(),
                     msgId -> {
@@ -738,6 +782,8 @@ public class LabelSyncService {
                     }
             );
 
+            failed[0] += fetchFailures;
+
             // Flush any remaining candidate emails in the buffer
             if (!pendingBatch.isEmpty() && !isCancelled.getAsBoolean()) {
                 flushBatch.accept(pendingBatch);
@@ -756,7 +802,7 @@ public class LabelSyncService {
 
         if (isCancelled.getAsBoolean()) {
             log.info("Sync cancelled by user for label {}", label.getName());
-            return new SyncResultDto(scanTarget[0], evaluated[0], matched[0], alreadyStored[0]);
+            return new SyncResultDto(scanTarget[0], evaluated[0], matched[0], alreadyStored[0], failed[0]);
         }
 
         // Flush database changes
@@ -774,33 +820,29 @@ public class LabelSyncService {
                     false,
                     0.0,
                     null,
-                    "Sync complete. " + matched[0] + " new emails labeled.",
+                    failed[0] == 0
+                            ? "Sync complete. " + matched[0] + " new emails labeled."
+                            : "Sync incomplete. " + matched[0] + " new emails labeled, "
+                                    + failed[0] + (failed[0] == 1 ? " email" : " emails") + " could not be checked.",
                     auditList,
                     queryCountArr[0],
                     fallbackCountArr[0],
-                    queryWarningArr[0]
+                    queryWarningArr[0],
+                    failed[0]
             ));
         }
 
-        // 2. Perform Gmail API batch labeling ONLY for newly matched emails asynchronously
+        // 2. Tag newly matched emails in Gmail without holding up the report
         if (!newlyMatchedIds.isEmpty()) {
-            final String gLabel = label.getGmailLabelName();
-            final List<String> toTag = new ArrayList<>(newlyMatchedIds);
-            GMAIL_TAGGING_POOL.submit(() -> {
-                log.info("Async batch syncing {} newly matched emails to Gmail under '{}'...", toTag.size(), gLabel);
-                try {
-                    gmailClient.batchAddLabel(toTag, gLabel);
-                } catch (Exception e) {
-                    log.warn("Async Gmail batch labeling error: {}", e.getMessage());
-                }
-            });
+            tagInGmailAsync(label, newlyMatchedIds);
         }
 
         return new SyncResultDto(
                 scanTarget[0],
                 evaluated[0],
                 matched[0],
-                alreadyStored[0]
+                alreadyStored[0],
+                failed[0]
         );
     }
 
@@ -879,16 +921,7 @@ public class LabelSyncService {
         labeledEmailRepository.flush();
         // Keep Gmail in sync with newly added seed examples (never archive!)
         if (!addedIds.isEmpty()) {
-            final String gLabel = label.getGmailLabelName();
-            final List<String> toTag = new ArrayList<>(addedIds);
-            GMAIL_TAGGING_POOL.submit(() -> {
-                try {
-                    gmailClient.ensureLabelExists(gLabel);
-                    gmailClient.batchAddLabel(toTag, gLabel);
-                } catch (Exception e) {
-                    log.warn("Failed to tag seed examples in Gmail for '{}': {}", gLabel, e.getMessage());
-                }
-            });
+            tagInGmailAsync(label, addedIds);
         }
         try {
             retrainLabel(labelId);
@@ -968,13 +1001,13 @@ public class LabelSyncService {
                 .toList();
         MlClient.TrainedClassifyResponse resp;
         try {
-            resp = mlClient.classifyTrained(label.getSlug(), items);
+            resp = mlClient.classifyTrained(modelKey(label), items);
         } catch (MlClient.LabelNotTrainedException nte) {
             boolean trained = retrainLabel(labelId);
             if (!trained) {
                 return new ReviewQueueResponse(Collections.emptyList(), 0.45, 0);
             }
-            resp = mlClient.classifyTrained(label.getSlug(), items);
+            resp = mlClient.classifyTrained(modelKey(label), items);
         }
 
         double thr = resp.threshold_used() > 0 ? resp.threshold_used() : 0.45;
@@ -1059,15 +1092,7 @@ public class LabelSyncService {
                         .forEach(ignoredEmailRepository::delete);
             }
             // Add label in Gmail asynchronously (never removes INBOX)
-            final String gLabel = label.getGmailLabelName();
-            GMAIL_TAGGING_POOL.submit(() -> {
-                try {
-                    gmailClient.ensureLabelExists(gLabel);
-                    gmailClient.batchAddLabel(List.of(messageId), gLabel);
-                } catch (Exception e) {
-                    log.warn("Failed to apply Gmail label '{}' for reviewed email {}: {}", gLabel, messageId, e.getMessage());
-                }
-            });
+            tagInGmailAsync(label, List.of(messageId));
         } else {
             // Explicit user rejection — NEVER filtered by cleaner negatives
             if (!ignoredEmailRepository.existsByEmailIdAndSmartLabelId(messageId, labelId)) {
@@ -1097,13 +1122,15 @@ public class LabelSyncService {
             int addedFromGmail,
             int removedFromDb,
             int unlabelsDetected,
-            int deletedIgnored
+            int deletedIgnored,
+            int notChecked
     ) {}
 
     /**
      * Two-way reconciliation: Gmail is the source of truth for label membership.
      * - Emails present in Gmail label but missing from DB -> added to DB (from cache if present).
      * - Emails in DB but missing from Gmail label:
+     *     * Status could not be read, or our own tag is still pending -> kept.
      *     * Deleted (404) or TRASH -> removed from DB display only (NO negative signal).
      *     * Still alive without label -> recorded as IgnoredEmail (user unlabel) and removed from DB.
      */
@@ -1112,31 +1139,62 @@ public class LabelSyncService {
         SmartLabel label = smartLabelRepository.findById(labelId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
         String gLabel = label.getGmailLabelName();
-        List<String> gmailIdsList = gmailClient.listMessageIdsForLabel(gLabel);
-        Set<String> gmailIds = new HashSet<>(gmailIdsList);
-
         List<LabeledEmail> dbEmails = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(labelId);
         Set<String> dbIds = dbEmails.stream().map(LabeledEmail::getId).collect(Collectors.toSet());
+
+        // Read everything from Gmail before changing the DB, so an outage changes nothing
+        String gmailLabelId;
+        Set<String> gmailIds;
+        try {
+            gmailLabelId = gmailClient.fetchLabelId(gLabel);
+            gmailIds = gmailLabelId == null ? Set.of() : new HashSet<>(gmailClient.listMessageIdsWithLabel(gmailLabelId));
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Could not reach Gmail, nothing was changed: " + e.getMessage(), e);
+        }
+        if (gmailLabelId == null) {
+            // Losing the whole label says nothing about individual emails, so put it back
+            if (!dbEmails.isEmpty()) {
+                labeledEmailRepository.setGmailTagged(labelId, dbIds, false);
+                tagInGmailAsync(label, dbIds);
+            }
+            return new ReconcileResult(0, dbEmails.size(), 0, 0, 0, 0, 0);
+        }
 
         int removedFromDb = 0;
         int unlabelsDetected = 0;
         int deletedIgnored = 0;
+        int notChecked = 0;
         boolean needsRetrain = false;
+        List<String> nowTagged = new ArrayList<>();
+        List<String> stillPending = new ArrayList<>();
 
         for (LabeledEmail le : dbEmails) {
-            if (!gmailIds.contains(le.getId())) {
-                Optional<List<String>> msgLabels = gmailClient.getMessageLabelIds(le.getId());
-                if (msgLabels.isEmpty()) {
+            if (gmailIds.contains(le.getId())) {
+                if (!le.isGmailTagged()) nowTagged.add(le.getId());
+                continue;
+            }
+            GmailClient.MessageState state = gmailClient.getMessageState(le.getId());
+            switch (state.status()) {
+                case UNKNOWN -> notChecked++;
+                case GONE -> {
                     deletedIgnored++;
-                } else {
-                    if (!ignoredEmailRepository.existsByEmailIdAndSmartLabelId(le.getId(), labelId)) {
-                        ignoredEmailRepository.save(new IgnoredEmail(le.getId(), labelId));
+                    labeledEmailRepository.delete(le);
+                    removedFromDb++;
+                }
+                case PRESENT -> {
+                    if (state.labelIds().contains(gmailLabelId)) {
+                        continue; // labeled, just beyond the listing limit
                     }
+                    if (!le.isGmailTagged()) {
+                        stillPending.add(le.getId());
+                        continue;
+                    }
+                    recordRejection(le.getId(), labelId);
                     unlabelsDetected++;
                     needsRetrain = true;
+                    labeledEmailRepository.delete(le);
+                    removedFromDb++;
                 }
-                labeledEmailRepository.delete(le);
-                removedFromDb++;
             }
         }
 
@@ -1150,12 +1208,19 @@ public class LabelSyncService {
                             ce.getId(), label, ce.getSender(), ce.getSubject(), ce.getSnippet(),
                             ce.getEmailDate(), 0.0f, "gmail-sync"
                     );
+                    le.setGmailTagged(true);
                     labeledEmailRepository.save(le);
                     addedFromGmail++;
                 }
             }
         }
         labeledEmailRepository.flush();
+        if (!nowTagged.isEmpty()) {
+            labeledEmailRepository.setGmailTagged(labelId, nowTagged, true);
+        }
+        if (!stillPending.isEmpty()) {
+            tagInGmailAsync(label, stillPending);
+        }
 
         if (needsRetrain && getPositiveCount(labelId) > 0) {
             try {
@@ -1166,7 +1231,7 @@ public class LabelSyncService {
         }
 
         long finalDbTotal = labeledEmailRepository.countBySmartLabelId(labelId);
-        return new ReconcileResult(gmailIds.size(), (int) finalDbTotal, addedFromGmail, removedFromDb, unlabelsDetected, deletedIgnored);
+        return new ReconcileResult(gmailIds.size(), (int) finalDbTotal, addedFromGmail, removedFromDb, unlabelsDetected, deletedIgnored, notChecked);
     }
 
     @Transactional
@@ -1180,16 +1245,22 @@ public class LabelSyncService {
 
         // Also query Gmail directly so orphaned emails labeled in Gmail (even if DB was out of sync) get stripped!
         String gLabel = label.getGmailLabelName();
-        allIdsToStrip.addAll(gmailClient.listMessageIdsForLabel(gLabel));
+        try {
+            String gmailLabelId = gmailClient.fetchLabelId(gLabel);
+            if (gmailLabelId != null) {
+                allIdsToStrip.addAll(gmailClient.listMessageIdsWithLabel(gmailLabelId));
+            }
+        } catch (Exception e) {
+            log.warn("Could not list Gmail messages for '{}', clearing only the ones stored here: {}", gLabel, e.getMessage());
+        }
 
         // 1. Batch remove label from ALL matching messages in Gmail
         if (!allIdsToStrip.isEmpty()) {
             gmailClient.batchRemoveLabel(new ArrayList<>(allIdsToStrip), gLabel);
         }
 
-        // 2. Delete all records from database and reset model version
+        // 2. Delete all records. The version keeps counting up so ml-service accepts the next training.
         labeledEmailRepository.deleteAll(emails);
-        label.setModelVersion(0);
         label.setLastTrainedAt(null);
         smartLabelRepository.save(label);
 

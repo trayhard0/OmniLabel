@@ -79,7 +79,7 @@ class CleanerNegativesTest {
         LabeledEmail unvSchool = new LabeledEmail("c-3", school, "auto@njit.edu", "Auto", "Auto", now, 0.6f, "label-lr");
         labeledEmailRepository.save(unvSchool);
 
-        when(mlClient.trainLabel(eq("jobs"), anyList(), anyList(), anyList(), anyList(), eq(1)))
+        when(mlClient.trainLabel(eq("label-" + jobs.getId()), anyList(), anyList(), anyList(), anyList(), eq(1)))
                 .thenReturn(new MlClient.TrainLabelResponse("jobs", 1, true, 1, 180, 12.0, 1, 178, 22, 1, 0));
 
         assertTrue(labelSyncService.retrainLabel(jobs.getId()));
@@ -90,7 +90,7 @@ class CleanerNegativesTest {
         ArgumentCaptor<List<MlClient.EmailBatchItem>> othCap = ArgumentCaptor.forClass(List.class);
 
         verify(mlClient).trainLabel(
-                eq("jobs"),
+                eq("label-" + jobs.getId()),
                 posCap.capture(),
                 expCap.capture(),
                 smpCap.capture(),

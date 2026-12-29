@@ -168,7 +168,8 @@ public class GmailClient {
     /**
      * Fetches a single email's metadata with concurrency control, pacing, and fast-jitter backoff.
      */
-    private EmailDto fetchSingleEmail(Gmail client, Message msg, java.util.function.Function<String, EmailDto> cacheLookup) {
+    private EmailDto fetchSingleEmail(Gmail client, Message msg, java.util.function.Function<String, EmailDto> cacheLookup,
+                                      java.util.concurrent.atomic.AtomicInteger failures) {
         if (cacheLookup != null) {
             try {
                 EmailDto cached = cacheLookup.apply(msg.getId());
@@ -219,9 +220,11 @@ public class GmailClient {
                     continue;
                 }
                 log.warn("Failed to fetch metadata for email {}: {}", msg.getId(), ge.getMessage());
+                failures.incrementAndGet();
                 return null;
             } catch (Exception e) {
                 log.warn("Failed to fetch metadata for email {}: {}", msg.getId(), e.getMessage());
+                failures.incrementAndGet();
                 return null;
             } finally {
                 if (acquired) {
@@ -229,6 +232,7 @@ public class GmailClient {
                 }
             }
         }
+        failures.incrementAndGet(); // still rate limited after every retry
         return null;
     }
 
@@ -237,18 +241,19 @@ public class GmailClient {
     /**
      * Streams emails directly to the caller via a producer-consumer pipeline.
      * Evaluates messages immediately as they arrive, eliminating any up-front wait!
+     * Returns how many messages could not be fetched (messages deleted from Gmail are not counted).
      */
-    public void streamRecentEmails(
+    public int streamRecentEmails(
             int max,
             String query,
             java.util.function.Function<String, EmailDto> cacheLookup,
             java.util.function.Consumer<CandidateStats> onTargetDetermined,
             java.util.function.Consumer<EmailDto> onEmailReceived
     ) throws Exception {
-        streamRecentEmails(max, query, cacheLookup, onTargetDetermined, onEmailReceived, null);
+        return streamRecentEmails(max, query, cacheLookup, onTargetDetermined, onEmailReceived, null);
     }
 
-    public void streamRecentEmails(
+    public int streamRecentEmails(
             int max,
             String query,
             java.util.function.Function<String, EmailDto> cacheLookup,
@@ -257,7 +262,7 @@ public class GmailClient {
             Runnable onHeartbeat
     ) throws Exception {
         try {
-            doStreamRecentEmails(max, query, cacheLookup, onTargetDetermined, onEmailReceived, onHeartbeat);
+            return doStreamRecentEmails(max, query, cacheLookup, onTargetDetermined, onEmailReceived, onHeartbeat);
         } catch (TokenResponseException e) {
             log.error("Google OAuth token expired or invalid: {}", e.getMessage());
             invalidateSession();
@@ -271,7 +276,7 @@ public class GmailClient {
         }
     }
 
-    private void doStreamRecentEmails(
+    private int doStreamRecentEmails(
             int max,
             String query,
             java.util.function.Function<String, EmailDto> cacheLookup,
@@ -345,7 +350,7 @@ public class GmailClient {
 
         if (allMessages.isEmpty()) {
             if (onTargetDetermined != null) onTargetDetermined.accept(new CandidateStats(0, 0, 0));
-            return;
+            return 0;
         }
 
         List<Message> messages = allMessages.size() > max ? allMessages.subList(0, max) : allMessages;
@@ -356,13 +361,14 @@ public class GmailClient {
 
         Gmail client = getGmail();
         java.util.concurrent.BlockingQueue<EmailDto> queue = new java.util.concurrent.LinkedBlockingQueue<>(100);
+        java.util.concurrent.atomic.AtomicInteger failures = new java.util.concurrent.atomic.AtomicInteger();
 
         // Producer: fetch candidate details in parallel background threads with strict pacing
         java.util.concurrent.CompletableFuture.runAsync(() -> {
             try {
                 List<java.util.concurrent.CompletableFuture<Void>> futures = messages.stream()
                         .map(msg -> java.util.concurrent.CompletableFuture.runAsync(() -> {
-                            EmailDto dto = fetchSingleEmail(client, msg, cacheLookup);
+                            EmailDto dto = fetchSingleEmail(client, msg, cacheLookup, failures);
                             if (dto != null) {
                                 try {
                                     queue.put(dto);
@@ -399,6 +405,7 @@ public class GmailClient {
             }
             onEmailReceived.accept(dto);
         }
+        return failures.get();
     }
 
     private List<EmailDto> doFetchRecentEmails(int max, String query, java.util.function.Function<String, EmailDto> cacheLookup) throws Exception {
@@ -467,7 +474,7 @@ public class GmailClient {
         List<EmailDto> results = Collections.synchronizedList(new ArrayList<>(messages.size()));
         List<java.util.concurrent.CompletableFuture<Void>> futures = messages.stream()
                 .map(msg -> java.util.concurrent.CompletableFuture.runAsync(() -> {
-                    EmailDto dto = fetchSingleEmail(client, msg, cacheLookup);
+                    EmailDto dto = fetchSingleEmail(client, msg, cacheLookup, new java.util.concurrent.atomic.AtomicInteger());
                     if (dto != null) {
                         results.add(dto);
                     }
@@ -569,53 +576,70 @@ public class GmailClient {
     }
 
     /**
-     * Returns current Gmail labelIds for a message, or Optional.empty() if the message
-     * was deleted (404), is in TRASH, or cannot be checked. Used by sync-diff so
-     * deleting an email NEVER counts as negative feedback.
+     * What Gmail says about a message. UNKNOWN means the check itself failed, so callers must
+     * not draw any conclusion from it. GONE covers deleted and trashed messages.
      */
-    public Optional<List<String>> getMessageLabelIds(String messageId) {
+    public record MessageState(Status status, List<String> labelIds) {
+        public enum Status { PRESENT, GONE, UNKNOWN }
+
+        static final MessageState GONE = new MessageState(Status.GONE, List.of());
+        static final MessageState UNKNOWN = new MessageState(Status.UNKNOWN, List.of());
+    }
+
+    public MessageState getMessageState(String messageId) {
         try {
             paceRequest();
             Message msg = getGmail().users().messages().get("me", messageId)
                     .setFormat("minimal")
                     .execute();
-            List<String> ids = msg.getLabelIds();
-            if (ids == null) {
-                return Optional.empty();
-            }
-            if (ids.contains("TRASH")) {
-                return Optional.empty(); // Delete/trash is NOT negative feedback
-            }
-            return Optional.of(ids);
+            // Gmail omits labelIds for a message with no labels (archived, read and unlabeled)
+            List<String> ids = msg.getLabelIds() != null ? msg.getLabelIds() : List.of();
+            return ids.contains("TRASH") ? MessageState.GONE : new MessageState(MessageState.Status.PRESENT, ids);
         } catch (com.google.api.client.googleapis.json.GoogleJsonResponseException ge) {
             if (ge.getStatusCode() == 404) {
-                return Optional.empty();
+                return MessageState.GONE;
             }
-            log.debug("Failed to inspect labelIds for {}: {}", messageId, ge.getMessage());
-            return Optional.empty();
+            log.warn("Could not check message {}: {}", messageId, ge.getMessage());
+            return MessageState.UNKNOWN;
         } catch (Exception e) {
-            log.debug("Failed to inspect labelIds for {}: {}", messageId, e.getMessage());
-            return Optional.empty();
+            log.warn("Could not check message {}: {}", messageId, e.getMessage());
+            return MessageState.UNKNOWN;
         }
     }
 
     /**
-     * Batch adds a label to multiple messages with chunking and resilient labelId recovery.
+     * Asks Gmail for a label's current ID, bypassing the cache. Returns null only when Gmail
+     * confirms the label does not exist, and throws when Gmail cannot be reached.
      */
-    public void batchAddLabel(List<String> messageIds, String labelName) {
-        if (messageIds == null || messageIds.isEmpty() || labelName == null || labelName.isBlank()) return;
+    public synchronized String fetchLabelId(String labelName) throws Exception {
+        ListLabelsResponse resp = getGmail().users().labels().list("me").execute();
+        labelNameToIdCache.clear();
+        if (resp.getLabels() != null) {
+            for (Label l : resp.getLabels()) {
+                labelNameToIdCache.put(l.getName().toLowerCase(), l.getId());
+            }
+        }
+        return labelNameToIdCache.get(labelName.trim().toLowerCase());
+    }
+
+    /**
+     * Batch adds a label to multiple messages with chunking and resilient labelId recovery.
+     * Returns the IDs Gmail accepted, so callers can retry the rest.
+     */
+    public Set<String> batchAddLabel(List<String> messageIds, String labelName) {
+        Set<String> tagged = new HashSet<>();
+        if (messageIds == null || messageIds.isEmpty() || labelName == null || labelName.isBlank()) return tagged;
         List<String> cleanIds = messageIds.stream()
                 .filter(Objects::nonNull)
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .distinct()
                 .collect(java.util.stream.Collectors.toList());
-        if (cleanIds.isEmpty()) return;
+        if (cleanIds.isEmpty()) return tagged;
 
         try {
             String labelId = ensureLabelExists(labelName, false);
             int batchSize = 100;
-            int totalSuccess = 0;
             for (int i = 0; i < cleanIds.size(); i += batchSize) {
                 List<String> subList = cleanIds.subList(i, Math.min(i + batchSize, cleanIds.size()));
                 try {
@@ -623,7 +647,7 @@ public class GmailClient {
                             new BatchModifyMessagesRequest()
                                     .setIds(subList)
                                     .setAddLabelIds(List.of(labelId))).execute();
-                    totalSuccess += subList.size();
+                    tagged.addAll(subList);
                 } catch (Exception chunkEx) {
                     String errMsg = chunkEx.getMessage() != null ? chunkEx.getMessage() : "";
                     if (errMsg.contains("labelId not found") || errMsg.contains("INVALID_ARGUMENT") || errMsg.contains("404")) {
@@ -634,7 +658,7 @@ public class GmailClient {
                                     new BatchModifyMessagesRequest()
                                             .setIds(subList)
                                             .setAddLabelIds(List.of(labelId))).execute();
-                            totalSuccess += subList.size();
+                            tagged.addAll(subList);
                             continue;
                         } catch (Exception retryEx) {
                             log.warn("Retry batch modify failed for '{}': {}", labelName, retryEx.getMessage());
@@ -649,53 +673,45 @@ public class GmailClient {
                         try {
                             getGmail().users().messages().modify("me", singleId,
                                     new ModifyMessageRequest().setAddLabelIds(List.of(labelId))).execute();
-                            totalSuccess++;
+                            tagged.add(singleId);
                         } catch (Exception indEx) {
                             log.debug("Individual label add failed for message {}: {}", singleId, indEx.getMessage());
                         }
                     }
                 }
             }
-            log.info("Batch added label '{}' to {}/{} messages in Gmail", labelName, totalSuccess, cleanIds.size());
+            log.info("Batch added label '{}' to {}/{} messages in Gmail", labelName, tagged.size(), cleanIds.size());
         } catch (Exception e) {
             log.warn("Failed to ensure label '{}' for batch add: {}", labelName, e.getMessage());
         }
+        return tagged;
     }
 
     /**
-     * Lists ALL message IDs currently carrying a Gmail label (never creates the label).
-     * Used so Gmail is the source of truth for clear/reconcile operations.
+     * Lists message IDs carrying a Gmail label, up to about 2000. Throws rather than returning a
+     * partial list, because callers treat a missing ID as a change made by the user.
      */
-    public List<String> listMessageIdsForLabel(String labelName) {
-        if (labelName == null || labelName.isBlank()) return Collections.emptyList();
-        String labelId = findLabelId(labelName);
-        if (labelId == null) {
-            return Collections.emptyList();
-        }
+    public List<String> listMessageIdsWithLabel(String labelId) throws Exception {
         List<String> ids = new ArrayList<>();
-        try {
-            String pageToken = null;
-            do {
-                paceRequest();
-                var req = getGmail().users().messages().list("me")
-                        .setLabelIds(List.of(labelId))
-                        .setMaxResults(500L);
-                if (pageToken != null) {
-                    req.setPageToken(pageToken);
-                }
-                ListMessagesResponse resp = req.execute();
-                if (resp.getMessages() != null) {
-                    for (Message m : resp.getMessages()) {
-                        if (m.getId() != null) {
-                            ids.add(m.getId());
-                        }
+        String pageToken = null;
+        do {
+            paceRequest();
+            var req = getGmail().users().messages().list("me")
+                    .setLabelIds(List.of(labelId))
+                    .setMaxResults(500L);
+            if (pageToken != null) {
+                req.setPageToken(pageToken);
+            }
+            ListMessagesResponse resp = req.execute();
+            if (resp.getMessages() != null) {
+                for (Message m : resp.getMessages()) {
+                    if (m.getId() != null) {
+                        ids.add(m.getId());
                     }
                 }
-                pageToken = resp.getNextPageToken();
-            } while (pageToken != null && ids.size() < 2000);
-        } catch (Exception e) {
-            log.warn("Failed to list messages for Gmail label '{}': {}", labelName, e.getMessage());
-        }
+            }
+            pageToken = resp.getNextPageToken();
+        } while (pageToken != null && ids.size() < 2000);
         return ids;
     }
 

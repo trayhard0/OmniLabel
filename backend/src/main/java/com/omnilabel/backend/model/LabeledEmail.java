@@ -5,6 +5,7 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.ColumnDefault;
 
 import java.time.Instant;
 
@@ -47,6 +48,15 @@ public class LabeledEmail {
     private boolean isUserCorrected = false;
 
     private boolean isExample = false;
+
+    /**
+     * True once Gmail has accepted the label. Until then a missing label in Gmail means our
+     * request has not gone through, not that the user removed it. Rows from before this column
+     * existed default to true.
+     */
+    @Column(nullable = false)
+    @ColumnDefault("true")
+    private boolean gmailTagged = false;
 
     private Instant labeledAt = Instant.now();
 
