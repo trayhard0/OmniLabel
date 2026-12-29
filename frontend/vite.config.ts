@@ -15,7 +15,7 @@ export default defineConfig({
     // Forward /api/* to the Spring Boot backend so the browser
     // never hits a cross-origin request (no CORS config needed).
     proxy: {
-      '/api': 'http://localhost:8080',
+      '/api': 'http://127.0.0.1:8080',
     },
   },
 })

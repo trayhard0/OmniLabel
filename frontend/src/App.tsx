@@ -111,6 +111,7 @@ export default function App() {
     setSyncingLabelName(currentSyncLabelName);
     currentAuditRef.current = [];
     let serverAuditReceived = false;
+    let failedCount = 0;
 
     setSyncProgress({
       type: "progress",
@@ -140,6 +141,7 @@ export default function App() {
         }
 
         if (event.type === "complete") {
+          failedCount = event.failedCount ?? 0;
           if (event.fallbackCount && event.fallbackCount > 0) {
             setLastQueryStats({
               queryMatchCount: event.queryMatchCount,
@@ -208,7 +210,11 @@ export default function App() {
           return next;
         });
         setReviewRefreshKey((k) => k + 1);
-        addToast(`Finished adding emails for "${currentSyncLabelName}".`, "success");
+        if (failedCount > 0) {
+          addToast(`${failedCount} email${failedCount === 1 ? "" : "s"} could not be checked for "${currentSyncLabelName}". Make sure the ML service is running, then try again.`, "error");
+        } else {
+          addToast(`Finished adding emails for "${currentSyncLabelName}".`, "success");
+        }
         if (!serverAuditReceived && currentAuditRef.current.length > 0) {
           setAuditLabelName(currentSyncLabelName);
           setAuditReport([...currentAuditRef.current]);
@@ -278,7 +284,7 @@ export default function App() {
       await loadLabels();
       await loadEmails(activeLabelId);
       addToast(
-        `Synced with Gmail: ${res.gmailTotal} in Gmail, ${res.dbTotal} in app (+${res.addedFromGmail} added, -${res.removedFromDb} removed, ${res.unlabelsDetected} unlabels, ${res.deletedIgnored} deleted ignored).`,
+        `Synced with Gmail: ${res.gmailTotal} in Gmail, ${res.dbTotal} in app (+${res.addedFromGmail} added, -${res.removedFromDb} removed, ${res.unlabelsDetected} unlabels, ${res.deletedIgnored} deleted ignored${res.notChecked > 0 ? `, ${res.notChecked} could not be checked` : ""}).`,
         "info"
       );
     } catch (err: any) {

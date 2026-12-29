@@ -62,7 +62,7 @@ class ReviewQueueTest {
         labeledEmailRepository.save(verified);
         ignoredEmailRepository.save(new IgnoredEmail("ig1", jobs.getId()));
 
-        when(mlClient.classifyTrained(eq("jobs"), anyList())).thenReturn(new MlClient.TrainedClassifyResponse(
+        when(mlClient.classifyTrained(eq("label-" + jobs.getId()), anyList())).thenReturn(new MlClient.TrainedClassifyResponse(
                 "jobs", 1,
                 List.of(
                         new MlClient.TrainedItemResult("b1", true, 0.46),
@@ -100,7 +100,7 @@ class ReviewQueueTest {
         // Pre-tag m-no so "no" verifies DB + Gmail removal
         labeledEmailRepository.save(new LabeledEmail("m-no", jobs, "promo@shop.com", "Sale", "Body", now, 0.50f, "label-lr"));
 
-        when(mlClient.trainLabel(eq("jobs"), anyList(), anyList(), anyList(), anyList(), anyInt()))
+        when(mlClient.trainLabel(eq("label-" + jobs.getId()), anyList(), anyList(), anyList(), anyList(), anyInt()))
                 .thenReturn(new MlClient.TrainLabelResponse("jobs", 2, true, 2, 1, 10.0));
 
         assertThrows(ResponseStatusException.class, () -> labelSyncService.answerReviewItem(jobs.getId(), "m-yes", "maybe"));

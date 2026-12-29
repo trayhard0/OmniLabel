@@ -16,7 +16,8 @@ public record SyncProgressEvent(
         List<EmailAuditDto> audit,
         int queryMatchCount,
         int fallbackCount,
-        String queryWarning
+        String queryWarning,
+        int failedCount
 ) {
     public SyncProgressEvent(
             String type,
@@ -30,6 +31,6 @@ public record SyncProgressEvent(
             String source,
             String message
     ) {
-        this(type, evaluated, matched, targetMatches, currentSubject, currentSender, isMatch, score, source, message, null, 0, 0, null);
+        this(type, evaluated, matched, targetMatches, currentSubject, currentSender, isMatch, score, source, message, null, 0, 0, null, 0);
     }
 }

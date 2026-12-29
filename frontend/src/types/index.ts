@@ -84,6 +84,7 @@ export type SyncResult = {
   evaluated: number;
   matched: number;
   alreadyStored: number;
+  failed: number;
 };
 
 export type ReconcileResult = {
@@ -93,6 +94,7 @@ export type ReconcileResult = {
   removedFromDb: number;
   unlabelsDetected: number;
   deletedIgnored: number;
+  notChecked: number;
 };
 
 export type EmailAuditItem = {
@@ -120,6 +122,7 @@ export type SyncProgressEvent = {
   queryMatchCount?: number;
   fallbackCount?: number;
   queryWarning?: string;
+  failedCount?: number;
 };
 
 export type CreateLabelRequest = {
