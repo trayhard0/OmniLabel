@@ -143,3 +143,14 @@ export type UpdateLabelRequest = {
   clearExistingEmails?: boolean;
   isClearExistingEmails?: boolean;
 };
+
+export interface AutoSync {
+  enabled: boolean;
+  running: boolean;
+  status: "off" | "waiting" | "ok" | "retrying" | "sign-in-needed";
+  message: string;
+  lastSuccessAt: string | null;
+  changes: number;
+  intervalMinutes: number;
+  startsWithWindows: boolean;
+}

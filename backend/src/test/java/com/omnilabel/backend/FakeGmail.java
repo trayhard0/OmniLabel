@@ -33,6 +33,10 @@ class FakeGmail extends HttpTransport {
     final Map<String, Set<String>> messages = new ConcurrentHashMap<>();
     /** Messages whose individual fetch returns HTTP 400. */
     final Set<String> unreadable = ConcurrentHashMap.newKeySet();
+    /** When each message arrived. Messages without an entry use a fixed past date. */
+    final Map<String, java.time.Instant> received = new ConcurrentHashMap<>();
+    /** How many messages one list response holds, to exercise paging. */
+    volatile int pageSize = 500;
     /** Every request fails, as when the computer is offline. */
     volatile boolean offline = false;
     /** Reads work but adding or removing labels fails. */
@@ -49,6 +53,10 @@ class FakeGmail extends HttpTransport {
         Set<String> set = ConcurrentHashMap.newKeySet();
         set.addAll(List.of(labelIds));
         messages.put(id, set);
+    }
+
+    private java.time.Instant receivedAt(String id) {
+        return received.getOrDefault(id, java.time.Instant.ofEpochMilli(1766836800000L));
     }
 
     boolean hasLabel(String messageId, String labelName) {
@@ -109,18 +117,28 @@ class FakeGmail extends HttpTransport {
         if (method.equals("GET") && id == null) {
             Matcher byLabel = Pattern.compile("labelIds=([^&]+)").matcher(query);
             String wanted = byLabel.find() ? byLabel.group(1) : null;
+            Matcher after = Pattern.compile("after:(\\d+)").matcher(query);
+            long since = after.find() ? Long.parseLong(after.group(1)) : 0;
+            boolean noSent = query.contains("-in:sent");
             List<Map<String, String>> out = new ArrayList<>();
-            messages.forEach((mid, set) -> {
-                if (wanted == null || set.contains(wanted)) out.add(Map.of("id", mid));
+            new java.util.TreeMap<>(messages).forEach((mid, set) -> {
+                if (wanted != null && !set.contains(wanted)) return;
+                if (noSent && set.contains("SENT")) return;
+                if (receivedAt(mid).getEpochSecond() >= since) out.add(Map.of("id", mid));
             });
-            return ok(Map.of("messages", out));
+            Matcher token = Pattern.compile("pageToken=(\\d+)").matcher(query);
+            int from = token.find() ? Integer.parseInt(token.group(1)) : 0;
+            int to = Math.min(from + pageSize, out.size());
+            Map<String, Object> page = new java.util.HashMap<>(Map.of("messages", out.subList(from, to)));
+            if (to < out.size()) page.put("nextPageToken", String.valueOf(to));
+            return ok(page);
         }
         if (method.equals("GET")) {
             Set<String> set = messages.get(id);
             if (set == null) return error(404, "Not Found");
             if (unreadable.contains(id)) return error(400, "backend error");
             Map<String, Object> msg = new java.util.HashMap<>(Map.of(
-                    "id", id, "snippet", "Body " + id, "internalDate", "1766836800000",
+                    "id", id, "snippet", "Body " + id, "internalDate", String.valueOf(receivedAt(id).toEpochMilli()),
                     "payload", Map.of("headers", List.of(
                             Map.of("name", "Subject", "value", "Subject " + id),
                             Map.of("name", "From", "value", "sender@example.com")))));

@@ -17,14 +17,19 @@ import com.google.api.services.gmail.model.*;
 import com.omnilabel.backend.dto.EmailDto;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @Service
 public class GmailClient {
@@ -35,27 +40,38 @@ public class GmailClient {
     private static final JsonFactory JSON_FACTORY = GsonFactory.getDefaultInstance();
     private static final List<String> SCOPES = Collections.singletonList(GmailScopes.GMAIL_MODIFY);
 
-    private static final String CREDENTIALS_PATH =
-            System.getProperty("user.home") + "/.omnilabel/client_secret.json";
-    private static final String TOKENS_DIR =
-            System.getProperty("user.home") + "/.omnilabel/tokens";
+    /** Holds client_secret.json and the saved sign-in. */
+    @Value("${omnilabel.home:${user.home}/.omnilabel}")
+    private String homeDir;
 
     private Gmail gmail;
+    /** Set on threads that run without a user present, where opening a sign-in window is wrong. */
+    private final ThreadLocal<Boolean> unattended = ThreadLocal.withInitial(() -> false);
+    /** True while a sign-in window is open. That thread holds this object's lock until it closes. */
+    private volatile boolean signInOpen = false;
     private final Map<String, String> labelNameToIdCache = new ConcurrentHashMap<>();
 
     private Credential authorize() throws Exception {
         NetHttpTransport httpTransport = GoogleNetHttpTransport.newTrustedTransport();
-        File credFile = new File(CREDENTIALS_PATH);
+        File credFile = new File(homeDir, "client_secret.json");
         if (!credFile.exists()) {
-            throw new IllegalStateException("Credentials file not found at " + CREDENTIALS_PATH);
+            if (unattended.get()) throw new SignInRequiredException();
+            throw new IllegalStateException("Credentials file not found at " + credFile);
         }
         GoogleClientSecrets clientSecrets = GoogleClientSecrets.load(JSON_FACTORY,
                 new InputStreamReader(new FileInputStream(credFile)));
         GoogleAuthorizationCodeFlow flow = new GoogleAuthorizationCodeFlow.Builder(
                 httpTransport, JSON_FACTORY, clientSecrets, SCOPES)
-                .setDataStoreFactory(new FileDataStoreFactory(new File(TOKENS_DIR)))
+                .setDataStoreFactory(new FileDataStoreFactory(tokensDir()))
                 .setAccessType("offline")
                 .build();
+        if (unattended.get()) {
+            Credential saved = flow.loadCredential("user");
+            if (saved == null || saved.getRefreshToken() == null) {
+                throw new SignInRequiredException();
+            }
+            return saved;
+        }
         LocalServerReceiver receiver = new LocalServerReceiver.Builder().setPort(8888).build();
         AuthorizationCodeInstalledApp app = new AuthorizationCodeInstalledApp(flow, receiver) {
             @Override
@@ -77,7 +93,55 @@ public class GmailClient {
                 }
             }
         };
-        return app.authorize("user");
+        signInOpen = true;
+        try {
+            return app.authorize("user");
+        } finally {
+            signInOpen = false;
+        }
+    }
+
+    private File tokensDir() {
+        return new File(homeDir, "tokens");
+    }
+
+    /** Google access is missing or was revoked, and only the user can restore it. */
+    public static class SignInRequiredException extends IllegalStateException {
+        public SignInRequiredException() {
+            super("Google sign-in needed");
+        }
+    }
+
+    /**
+     * Runs background work that must never open a sign-in window. Throws SignInRequiredException
+     * instead, including when Google rejects the saved sign-in partway through.
+     */
+    public <T> T runUnattended(Callable<T> work) throws Exception {
+        if (signInOpen) {
+            throw new SignInRequiredException();
+        }
+        unattended.set(true);
+        try {
+            return work.call();
+        } catch (Exception e) {
+            if (isRevoked(e)) {
+                invalidateSession();
+                throw new SignInRequiredException();
+            }
+            throw e;
+        } finally {
+            unattended.remove();
+        }
+    }
+
+    private static boolean isRevoked(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof TokenResponseException tre && tre.getDetails() != null
+                    && "invalid_grant".equals(tre.getDetails().getError())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public synchronized Gmail getGmail() throws Exception {
@@ -93,7 +157,7 @@ public class GmailClient {
     public synchronized void invalidateSession() {
         this.gmail = null;
         try {
-            File tokenFile = new File(TOKENS_DIR, "StoredCredential");
+            File tokenFile = new File(tokensDir(), "StoredCredential");
             if (tokenFile.exists()) {
                 tokenFile.delete();
                 log.info("Deleted expired StoredCredential token.");
@@ -412,6 +476,40 @@ public class GmailClient {
         List<EmailDto> results = new java.util.ArrayList<>();
         doStreamRecentEmails(max, query, cacheLookup, null, results::add, null);
         return results;
+    }
+
+    /**
+     * Lists every message received since a moment, however many there are, leaving out mail the
+     * user wrote. Throws rather than returning a partial list, so callers never skip mail.
+     */
+    public List<String> listMessageIdsSince(Instant since) throws Exception {
+        String query = "after:" + since.getEpochSecond() + " -in:sent -in:drafts";
+        Set<String> ids = new LinkedHashSet<>();
+        String pageToken = null;
+        do {
+            paceRequest();
+            ListMessagesResponse resp = getGmail().users().messages().list("me")
+                    .setQ(query).setMaxResults(500L).setPageToken(pageToken).execute();
+            if (resp.getMessages() != null) {
+                resp.getMessages().forEach(m -> ids.add(m.getId()));
+            }
+            pageToken = resp.getNextPageToken();
+        } while (pageToken != null);
+        return new ArrayList<>(ids);
+    }
+
+    /** Emails that were read, and how many could not be. Deleted messages count as neither. */
+    public record FetchResult(List<EmailDto> emails, int failures) {}
+
+    public FetchResult fetchEmails(List<String> ids, java.util.function.Function<String, EmailDto> cacheLookup) throws Exception {
+        Gmail client = getGmail();
+        AtomicInteger failures = new AtomicInteger();
+        List<CompletableFuture<EmailDto>> jobs = ids.stream()
+                .map(id -> CompletableFuture.supplyAsync(
+                        () -> fetchSingleEmail(client, new Message().setId(id), cacheLookup, failures), FETCH_POOL))
+                .toList();
+        List<EmailDto> emails = jobs.stream().map(CompletableFuture::join).filter(Objects::nonNull).toList();
+        return new FetchResult(emails, failures.get());
     }
 
     /**

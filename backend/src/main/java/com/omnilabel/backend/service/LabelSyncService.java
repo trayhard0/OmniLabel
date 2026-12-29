@@ -27,6 +27,8 @@ import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -65,6 +67,17 @@ public class LabelSyncService {
     private static final int SYNC_DIFF_MAX_CHECK = 30;
     /** Stop calling ml-service after this many failed batches in a row, so an outage cannot stall a sync. */
     private static final int MAX_CONSECUTIVE_BATCH_FAILURES = 2;
+
+    /**
+     * Manual syncs share the read side; automatic sync takes the write side one batch at a time.
+     * This stops both from saving the same email at once.
+     */
+    private final ReentrantReadWriteLock syncLock = new ReentrantReadWriteLock(true);
+
+    /** Spring wraps this class in a proxy, where fields are null, so other classes need a method. */
+    public Lock automaticSyncLock() {
+        return syncLock.writeLock();
+    }
 
     @PostConstruct
     public void warmupCache() {
@@ -244,7 +257,7 @@ public class LabelSyncService {
     }
 
     /** Key for a label's model in ml-service. IDs are never reused, unlike slugs. */
-    private static String modelKey(SmartLabel label) {
+    static String modelKey(SmartLabel label) {
         return "label-" + label.getId();
     }
 
@@ -276,7 +289,7 @@ public class LabelSyncService {
         }
     }
 
-    private void tagInGmail(Long labelId, String gmailLabel, Collection<String> messageIds) {
+    public void tagInGmail(Long labelId, String gmailLabel, Collection<String> messageIds) {
         if (messageIds.isEmpty()) return;
         Set<String> tagged = gmailClient.batchAddLabel(new ArrayList<>(messageIds), gmailLabel);
         if (!tagged.isEmpty()) {
@@ -292,7 +305,7 @@ public class LabelSyncService {
      * Only a message Gmail confirms is present without the label counts as an unlabel.
      * Returns true if any unlabel was recorded (caller should retrain).
      */
-    private boolean reconcileGmailUnlabels(SmartLabel label) throws Exception {
+    public boolean reconcileGmailUnlabels(SmartLabel label) throws Exception {
         List<LabeledEmail> existing = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(label.getId());
         String gmailLabelId = gmailClient.fetchLabelId(label.getGmailLabelName());
         if (gmailLabelId == null) {
@@ -331,7 +344,7 @@ public class LabelSyncService {
         }
     }
 
-    private static MlClient.EmailBatchItem toBatchItem(CachedEmail ce) {
+    static MlClient.EmailBatchItem toBatchItem(CachedEmail ce) {
         return new MlClient.EmailBatchItem(
                 ce.getId(),
                 safe(ce.getSender()),
@@ -479,6 +492,17 @@ public class LabelSyncService {
     public SyncResultDto syncLabelWithProgress(Long labelId, int maxCandidates, int targetMatches,
                                                Consumer<SyncProgressEvent> progressListener,
                                                BooleanSupplier isCancelled) {
+        syncLock.readLock().lock();
+        try {
+            return runSync(labelId, maxCandidates, progressListener, isCancelled);
+        } finally {
+            syncLock.readLock().unlock();
+        }
+    }
+
+    private SyncResultDto runSync(Long labelId, int maxCandidates,
+                                  Consumer<SyncProgressEvent> progressListener,
+                                  BooleanSupplier isCancelled) {
         SmartLabel label = smartLabelRepository.findById(labelId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
 

@@ -93,6 +93,12 @@ export default function App() {
     }
   }, [activeLabelId, loadEmails]);
 
+  // Automatic sync labeled something in the background
+  const handleAutoSyncChange = useCallback(() => {
+    loadLabels();
+    if (activeLabelIdRef.current !== null) loadEmails(activeLabelIdRef.current);
+  }, [loadLabels, loadEmails]);
+
   const activeLabel = labels.find((l) => l.id === activeLabelId);
 
   // Add emails: scan Gmail and classify matching emails into the active label
@@ -440,6 +446,7 @@ export default function App() {
         onOpenHardResetModal={() => setIsHardResetModalOpen(true)}
         onDeleteLabel={handleDeleteLabel}
         onAddEmails={handleAddEmails}
+        onAutoSyncChange={handleAutoSyncChange}
         isSyncing={isSyncing}
       />
 

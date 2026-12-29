@@ -1,6 +1,22 @@
-import type { SmartLabel, LabeledEmail, CachedEmail, PickerEmailsResponse, ReviewQueueResponse, TrainingStats, SyncResult, ReconcileResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
+import type { AutoSync, SmartLabel, LabeledEmail, CachedEmail, PickerEmailsResponse, ReviewQueueResponse, TrainingStats, SyncResult, ReconcileResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
 
 const BASE_URL = "/api/labels";
+
+export async function fetchAutoSync(): Promise<AutoSync> {
+  const r = await fetch("/api/auto-sync");
+  if (!r.ok) throw new Error(`Failed to read auto-sync: ${r.status}`);
+  return r.json();
+}
+
+export async function setAutoSync(enabled: boolean): Promise<AutoSync> {
+  const r = await fetch("/api/auto-sync", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!r.ok) throw new Error(`Failed to change auto-sync: ${r.status}`);
+  return r.json();
+}
 
 export async function fetchLabels(): Promise<SmartLabel[]> {
   const r = await fetch(BASE_URL);

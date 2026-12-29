@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import type { SmartLabel } from "../types";
+import { AutoSyncMenu } from "./AutoSyncMenu";
 import { PlusIcon, RefreshIcon, ResetIcon, CloseIcon } from "./Icons";
 
 interface HeaderProps {
@@ -10,6 +11,7 @@ interface HeaderProps {
   onOpenHardResetModal: () => void;
   onDeleteLabel: (label: SmartLabel) => void;
   onAddEmails: (maxCandidates?: number) => void;
+  onAutoSyncChange: () => void;
   isSyncing: boolean;
 }
 
@@ -21,6 +23,7 @@ export function Header({
   onOpenHardResetModal,
   onDeleteLabel,
   onAddEmails,
+  onAutoSyncChange,
   isSyncing,
 }: HeaderProps) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -115,6 +118,8 @@ export function Header({
             </button>
           </nav>
         </div>
+
+        <AutoSyncMenu onNewLabels={onAutoSyncChange} />
 
         {/* Add emails split button */}
         <div className="relative inline-flex items-center shrink-0">
