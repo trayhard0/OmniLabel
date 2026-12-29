@@ -1,4 +1,4 @@
-"""Active-learning verification for OmniLabel (ml-rewrite).
+"""Active-learning verification for OmniLabel.
 
 Evaluates active-learning strategies on BOTH frozen_emails.json (250/7) and
 frozen_emails2.json (1000/15, optional_labels neutral), strictly using:
@@ -463,7 +463,7 @@ def main():
                     BASE_THR,
                 )
 
-    print(f"\nTotal Round 2 runtime: {time.perf_counter() - t0:.1f}s", flush=True)
+    print(f"\nTotal active-learning benchmark runtime: {time.perf_counter() - t0:.1f}s", flush=True)
 
 
 if __name__ == "__main__":
