@@ -49,9 +49,6 @@ target/
 *.trace.db
 data/
 
-# Benchmark scratch & private datasets
+# Private local benchmark datasets
 ml-service/benchmark/frozen_emails.json
 ml-service/benchmark/frozen_emails2.json
-ml-service/benchmark/*_draft.json
-ml-service/benchmark/review_notes.md
-ml-service/benchmark/unlabeled*.json
