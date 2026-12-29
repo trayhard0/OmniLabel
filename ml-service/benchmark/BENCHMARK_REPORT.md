@@ -1,5 +1,28 @@
 # OmniLabel Benchmark Report
 
+## Current Results
+
+The shipped classifier on the 1,000-email inbox, using the reviewed labels in
+[LABELING_GUIDE.md](LABELING_GUIDE.md). Repeated emails are removed (886 remain, 16 labels) so the
+model is never tested on an email it trained on. The 10-example rows average 10 train/test splits
+and the review rows average 3; every split uses 10 random picks of examples.
+
+| Setup | Familiar senders (P / R) | Unseen senders (P / R) |
+| --- | --- | --- |
+| 10 examples per label | **0.889 / 0.737** | **0.876 / 0.475** |
+| 10 examples, user tracks only one label | 0.817 / 0.789 | 0.767 / 0.548 |
+| 5 examples per label | 0.929 / 0.548 | 0.932 / 0.260 |
+| 5 examples + 40 yes/no answers per label | 0.915 / **0.803** | 0.874 / 0.686 |
+
+- The yes/no answers are simulated from the labels.
+- With one label, precision drops because no other label's examples teach the model what to reject.
+- Rejections are the weakest large label (familiar senders: 0.462 / 0.509). They read almost exactly like confirmations.
+- The earlier labels score 0.868 / 0.698 on the same test (10 examples, familiar senders). The model
+  did not change; the labels did, including more emails marked optional.
+- Application updates is optional on 312 emails, which flatters its precision.
+
+Everything below was measured with the earlier labels, and is kept because it is how the settings were chosen.
+
 ## Evaluation Protocol
 
 Evaluation runs on two local, uncommitted datasets (`frozen_emails.json` and `frozen_emails2.json`, excluded from git):
@@ -88,6 +111,10 @@ With private local copies of `frozen_emails.json` and `frozen_emails2.json` in `
 
 ```powershell
 cd ml-service
+# Current results
+.\.venv\Scripts\python.exe benchmark\measure.py --senders familiar
+.\.venv\Scripts\python.exe benchmark\measure.py --senders unseen
+# Earlier experiments
 .\.venv\Scripts\python.exe benchmark\eval_label_model.py
 .\.venv\Scripts\python.exe benchmark\ablation_study.py --stage 1
 .\.venv\Scripts\python.exe benchmark\eval_active_learning.py
