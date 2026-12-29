@@ -32,6 +32,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 labeled_emails.csv
+ml-service/model/pipeline.joblib
 ml-service/models/*.joblib
 
 # Node & Frontend
