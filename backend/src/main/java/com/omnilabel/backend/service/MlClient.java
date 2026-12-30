@@ -25,7 +25,7 @@ public class MlClient {
             .build();
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    @Value("${ml.service.url:http://localhost:8000}")
+    @Value("${ml.service.url:http://127.0.0.1:8766}")
     private String mlServiceUrl;
 
     public static class LabelNotTrainedException extends RuntimeException {

@@ -78,7 +78,8 @@ public class GmailClient {
             }
             return saved;
         }
-        LocalServerReceiver receiver = new LocalServerReceiver.Builder().setPort(8888).build();
+        // Without a set port it uses any free one, which Google allows for desktop apps
+        LocalServerReceiver receiver = new LocalServerReceiver();
         AuthorizationCodeInstalledApp app = new AuthorizationCodeInstalledApp(flow, receiver) {
             @Override
             protected void onAuthorization(com.google.api.client.auth.oauth2.AuthorizationCodeRequestUrl authorizationUrl) throws java.io.IOException {

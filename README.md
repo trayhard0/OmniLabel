@@ -90,11 +90,25 @@ The first time, a window opens and walks you through the rest:
 Then OmniLabel opens in your browser. The first time it needs your mail, Google asks you to sign in and
 allow access to Gmail.
 
-After that, double-clicking **OmniLabel** just opens it. You can also bookmark http://127.0.0.1:8080,
+After that, double-clicking **OmniLabel** just opens it. You can also bookmark http://127.0.0.1:8765,
 which works whenever OmniLabel is running. If setup gets interrupted, double-click it again and it
 continues where it stopped.
 
 To stop OmniLabel, right-click `scripts\stop.ps1` and choose **Run with PowerShell**.
+
+### Ports
+
+OmniLabel only accepts connections from your own computer. It uses these ports:
+
+| Port | Used for |
+| --- | --- |
+| 8765 | The page and the backend |
+| 8766 | The Python service that classifies emails |
+| Any free port | The database, and Google's sign-in while you are signing in |
+
+If another program already has 8765 or 8766, OmniLabel moves to the next free port and keeps using it.
+Double-clicking **OmniLabel** always opens the right address. The ports it is using now are in
+`.omnilabel\ports.json` in your user folder.
 
 ### Updating
 
@@ -107,6 +121,8 @@ they are stored in a folder called `.omnilabel` in your user folder.
 Clone the repository and double-click `OmniLabel.cmd` in it. It also needs Node.js and a Java compiler,
 because it builds the app first, and it asks before installing those too. This way, labels are stored in
 `backend\data` inside the project.
+
+If you work on the page with `npm run dev`, Vite serves it on port 5173 and expects the backend on 8765.
 
 ## Using it
 
