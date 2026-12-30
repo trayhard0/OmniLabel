@@ -70,84 +70,33 @@ that didn't work out, are in the [benchmark report](ml-service/benchmark/BENCHMA
 
 ## Setup
 
-The start scripts are for Windows. Install these first:
+OmniLabel runs on Windows 10 and 11. You don't need to use the terminal.
 
-- [Git](https://git-scm.com/downloads)
-- [Java](https://adoptium.net/) 17 or newer
-- [Python](https://www.python.org/downloads/) 3.14
-- [Node.js](https://nodejs.org/) and [pnpm](https://pnpm.io/installation)
+1. On the GitHub page, click **Code**, then **Download ZIP**.
+2. Right-click the downloaded file and choose **Properties**. Tick **Unblock** at the bottom and click
+   **OK**. Windows marks files from the internet, and it can refuse to run them without this step.
+3. Right-click the file again, choose **Extract All**, and pick a place where the folder can stay.
+4. Open the folder and double-click **OmniLabel** (`OmniLabel.cmd`).
 
-### 1. Let OmniLabel use your Gmail
+The first time, a window opens and walks you through the rest:
 
-Google only lets a program read your mail if it is registered with them. You register your own private
-copy, so your mail stays between you and Google. It's free, and you don't need to have used Google
-Cloud before.
+- **Programs.** If Java, Python or Node.js is missing, it asks before installing them.
+- **Packages.** It downloads the packages and the language model. This can take several minutes.
+- **Your Gmail.** Google only lets a program read your mail if it is registered with them, so you make
+  your own private registration. It's free. The window opens the two Google pages, tells you what to
+  click, and picks up the file Google gives you. Use the Gmail account you want to organize, because
+  the registration only works for the account that made it.
 
-**Create the registration**
+Then OmniLabel opens in your browser. The first time it needs your mail, Google asks you to sign in and
+allow access to Gmail.
 
-1. Open Google's [personal app setup page](https://console.cloud.google.com/auth/overview/personal) and
-   sign in with the Gmail account you want to organize. It has to be the same account, because a
-   personal app only works for the person who made it.
-2. If Google asks you to accept its terms, accept them. You can ignore any offer of a free trial or
-   billing account.
-3. Let it create a new project. If it asks for an app name, enter `OmniLabel`, and choose your own
-   address as the support email.
-4. For the application type, choose **Desktop app**. Leave the AI-powered agent box unticked.
-5. Accept the terms and click **Continue**.
-6. A window shows your client ID and client secret. Click **Download JSON** before you close it, because
-   Google only shows the full secret once. This file identifies your copy of OmniLabel, so don't share it.
+After that, double-clicking **OmniLabel** just opens it. You can also bookmark http://127.0.0.1:8080,
+which works whenever OmniLabel is running. If setup gets interrupted, double-click it again and it
+continues where it stopped.
 
-**Turn on Gmail for it**
+To stop OmniLabel, right-click `scripts\stop.ps1` and choose **Run with PowerShell**.
 
-7. Open the [Gmail API page](https://console.cloud.google.com/apis/library/gmail.googleapis.com). Check
-   that the project name at the top is the one you just made, then click **Enable**.
-
-**Put the file where OmniLabel looks for it**
-
-8. Open PowerShell from the Start menu and paste these two lines. They create a folder called
-   `.omnilabel` in your user folder, then move the file there and rename it to `client_secret.json`.
-
-   ```powershell
-   New-Item -ItemType Directory -Force "$HOME\.omnilabel"
-   Move-Item "$HOME\Downloads\client_secret*.json" "$HOME\.omnilabel\client_secret.json"
-   ```
-
-   If the second line fails, your browser saved the file somewhere else, or there is more than one file
-   with that name in Downloads. Move the right one yourself and give it that exact name.
-
-### 2. Install
-
-```powershell
-git clone https://github.com/trayhard0/OmniLabel.git
-cd OmniLabel
-
-cd ml-service
-python -m venv .venv
-.\.venv\Scripts\pip install -r requirements.txt
-
-cd ..\frontend
-pnpm install
-cd ..
-```
-
-### 3. Start it
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start.ps1 -Open
-```
-
-The first start takes longer because it builds the backend and downloads the language model. The page
-opens at http://127.0.0.1:5173.
-
-The first time OmniLabel needs your mail, a Google sign-in page opens in your browser. Choose the same
-account as before and allow access to Gmail. OmniLabel needs that access to read your emails and add or
-remove labels.
-
-To stop it:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\stop.ps1
-```
+If you use Git, `git clone https://github.com/trayhard0/OmniLabel.git` replaces steps 1 to 3.
 
 ## Using it
 
@@ -167,6 +116,14 @@ there, and it will learn from the change.
 ![Picking example emails for a label](docs/pick-examples.png)
 
 Deleting a label in OmniLabel also deletes it from Gmail. The emails themselves are not deleted.
+
+## Something I tried and dropped
+
+I wanted OmniLabel to be a proper `OmniLabel.exe`, partly because its startup entry in Task Manager just
+said "powershell". I built a small launcher and it worked, but it wasn't signed. Smart App Control, a
+protection in Windows 11, judges every unsigned program separately. It blocked 1 of the 9 copies I
+built from the same code. For some people, OmniLabel would have silently never started. Signing it costs
+money every year, so I went with a plain script that anyone can open and read.
 
 ## Running the tests
 

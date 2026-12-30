@@ -1,8 +1,8 @@
 # Starts OmniLabel's ML service and backend in the background. Safe to run twice: anything already
 # running is left alone. Logs and process IDs go to %USERPROFILE%\.omnilabel.
 #
-#   scripts\start.ps1          background services only (what the Windows startup shortcut runs)
-#   scripts\start.ps1 -Open    also start the web page and open it
+#   scripts\start.ps1          background services only (what runs when you log in to Windows)
+#   scripts\start.ps1 -Open    also open the page
 param([switch]$Open)
 $ErrorActionPreference = 'Stop'
 
@@ -24,10 +24,14 @@ function Start-Hidden([string]$Name, [string]$File, [string[]]$Arguments, [strin
     Write-Host "Started $Name"
 }
 
+function Get-Newest([string[]]$Paths) {
+    (Get-ChildItem $Paths -Recurse -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime
+}
+
 $started = @()
 try {
     if (Test-Port 8000) {
-        Write-Host 'Port 8000 is in use, so the ML service was not started'
+        Write-Host 'The ML service is already running (port 8000 is in use)'
     } else {
         # Use the downloaded model as is, so starting up does not need the internet
         $cache = if ($env:HF_HOME) { $env:HF_HOME } else { Join-Path $env:USERPROFILE '.cache\huggingface' }
@@ -36,14 +40,23 @@ try {
             @('-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', '8000') (Join-Path $root 'ml-service')
     }
 
+    # The backend serves the built page, so it has to be ready before the backend starts
+    $frontend = Join-Path $root 'frontend'
+    $page = Join-Path $frontend 'dist\index.html'
+    $sources = 'src', 'public', 'index.html', 'package.json', 'vite.config.ts' | ForEach-Object { Join-Path $frontend $_ }
+    if (-not (Test-Path $page) -or (Get-Newest $sources) -gt (Get-Item $page).LastWriteTime) {
+        Write-Host 'Building the page...'
+        Push-Location $frontend
+        try { cmd /c "npm run build > `"$logs\page-build.log`" 2>&1" } finally { Pop-Location }
+        if ($LASTEXITCODE -ne 0) { Write-Host "Building the page failed, see $logs\page-build.log" }
+    }
+
     if (Test-Port 8080) {
-        Write-Host 'Port 8080 is in use, so the backend was not started'
+        Write-Host 'The backend is already running (port 8080 is in use)'
     } else {
         $backend = Join-Path $root 'backend'
         $built = Get-ChildItem (Join-Path $backend 'target\backend-*.jar') -ErrorAction SilentlyContinue | Select-Object -First 1
-        $newest = Get-ChildItem (Join-Path $backend 'src\main'), (Join-Path $backend 'pom.xml') -Recurse -File |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
-        if (-not $built -or $newest.LastWriteTime -gt $built.LastWriteTime) {
+        if (-not $built -or (Get-Newest (Join-Path $backend 'src\main'), (Join-Path $backend 'pom.xml')) -gt $built.LastWriteTime) {
             Write-Host 'Building the backend...'
             Push-Location $backend
             try { cmd /c "`"$backend\mvnw.cmd`" -q -DskipTests package > `"$logs\build.log`" 2>&1" } finally { Pop-Location }
@@ -59,13 +72,8 @@ try {
     }
 
     if ($Open) {
-        if (-not (Test-Port 5173)) {
-            Start-Hidden 'frontend' 'cmd.exe' @('/c', 'npm run dev -- --host 127.0.0.1 --port 5173 --strictPort') (Join-Path $root 'frontend')
-        }
-        foreach ($port in 8080, 5173) {
-            for ($i = 0; $i -lt 90 -and -not (Test-Port $port); $i++) { Start-Sleep 1 }
-        }
-        Start-Process 'http://127.0.0.1:5173'
+        for ($i = 0; $i -lt 90 -and -not (Test-Port 8080); $i++) { Start-Sleep 1 }
+        Start-Process 'http://127.0.0.1:8080'
     }
 } catch {
     "$(Get-Date -Format s) $_" | Add-Content (Join-Path $logs 'start-errors.log')
