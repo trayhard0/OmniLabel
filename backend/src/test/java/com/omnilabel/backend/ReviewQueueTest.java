@@ -47,42 +47,93 @@ class ReviewQueueTest {
         smartLabelRepository.deleteAll();
     }
 
-    @Test
-    void getReviewQueueReturnsThreeBorderlinePlusTwoTopExcludingVerifiedIgnoredAndSkipped() {
-        SmartLabel jobs = smartLabelRepository.save(new SmartLabel("jobs", "Jobs", "Jobs", "briefcase", "Jobs", ""));
+    private SmartLabel jobs;
+    private final java.util.Map<String, Double> scores = new java.util.HashMap<>();
+
+    private void labelWithScores() {
+        jobs = smartLabelRepository.save(new SmartLabel("jobs", "Jobs", "Jobs", "briefcase", "Jobs", ""));
+        labeled("seed", "seed@ex.com", "Seed", true);
+        scores.clear();
+        when(mlClient.classifyTrained(eq("label-" + jobs.getId()), anyList())).thenAnswer(c -> {
+            List<MlClient.EmailBatchItem> items = c.getArgument(1);
+            return new MlClient.TrainedClassifyResponse("jobs", 1, items.stream()
+                    .map(e -> new MlClient.TrainedItemResult(e.id(), scores.get(e.id()) >= 0.45, scores.get(e.id()))).toList(),
+                    items.size(), 0.45, 1.0);
+        });
+    }
+
+    private void downloaded(String id, String sender, String subject, double score) {
+        cachedEmailRepository.save(new CachedEmail(id, sender, subject, "Body", Instant.parse("2026-12-27T12:00:00Z")));
+        scores.put(id, score);
+    }
+
+    private void labeled(String id, String sender, String subject, boolean confirmed) {
         Instant now = Instant.parse("2026-12-27T12:00:00Z");
+        cachedEmailRepository.save(new CachedEmail(id, sender, subject, "Body", now));
+        LabeledEmail e = new LabeledEmail(id, jobs, sender, subject, "Body", now, 1.0f, "test");
+        e.setUserCorrected(confirmed);
+        labeledEmailRepository.save(e);
+    }
 
-        for (String id : List.of("v1", "ig1", "sk1", "b1", "b2", "b3", "t1", "t2", "low1")) {
-            cachedEmailRepository.save(new CachedEmail(id, id + "@ex.com", "Sub " + id, "Body " + id, now));
-        }
+    private List<String> asked(String... skipped) {
+        return labelSyncService.getReviewQueue(jobs.getId(), 5, Set.of(skipped)).items().stream()
+                .map(LabelSyncService.ReviewQueueItem::id).toList();
+    }
 
-        LabeledEmail verified = new LabeledEmail("v1", jobs, "v1@ex.com", "Seed", "Body", now, 1.0f, "user-example");
-        verified.setExample(true);
-        verified.setUserCorrected(true);
-        labeledEmailRepository.save(verified);
-        ignoredEmailRepository.save(new IgnoredEmail("ig1", jobs.getId()));
+    @Test
+    void asksOnlyAboutUnlabeledNearMissesClosestToTheCutoffFirst() {
+        labelWithScores();
+        labeled("already", "x@ex.com", "Labeled", false);
+        downloaded("sure-yes", "a@ex.com", "A", 0.90);
+        downloaded("near-1", "b@ex.com", "B", 0.30);
+        downloaded("near-2", "c@ex.com", "C", 0.44);
+        downloaded("sure-no", "d@ex.com", "D", 0.05);
+        downloaded("rejected", "e@ex.com", "E", 0.40);
+        downloaded("skipped", "f@ex.com", "F", 0.40);
+        ignoredEmailRepository.save(new IgnoredEmail("rejected", jobs.getId()));
 
-        when(mlClient.classifyTrained(eq("label-" + jobs.getId()), anyList())).thenReturn(new MlClient.TrainedClassifyResponse(
-                "jobs", 1,
-                List.of(
-                        new MlClient.TrainedItemResult("b1", true, 0.46),
-                        new MlClient.TrainedItemResult("b2", false, 0.44),
-                        new MlClient.TrainedItemResult("b3", true, 0.48),
-                        new MlClient.TrainedItemResult("t1", true, 0.96),
-                        new MlClient.TrainedItemResult("t2", true, 0.91),
-                        new MlClient.TrainedItemResult("low1", false, 0.12)
-                ),
-                6, 0.45, 5.0
-        ));
+        assertEquals(List.of("near-2", "near-1"), asked("skipped"));
+    }
 
-        LabelSyncService.ReviewQueueResponse resp = labelSyncService.getReviewQueue(jobs.getId(), 5, Set.of("sk1"));
-        assertEquals(5, resp.items().size());
-        assertEquals(0.45, resp.threshold(), 1e-6);
+    @Test
+    void asksNothingWhenTheModelIsSure() {
+        labelWithScores();
+        downloaded("yes", "a@ex.com", "A", 0.90);
+        downloaded("no", "b@ex.com", "B", 0.05);
 
-        List<String> ids = resp.items().stream().map(LabelSyncService.ReviewQueueItem::id).toList();
-        assertEquals(List.of("b1", "b2", "b3", "t1", "t2"), ids);
-        assertEquals(3, resp.items().stream().filter(i -> "borderline".equals(i.bucket())).count());
-        assertEquals(2, resp.items().stream().filter(i -> "top".equals(i.bucket())).count());
+        assertEquals(List.of(), asked());
+    }
+
+    @Test
+    void asksAtMostFiveAndOncePerSender() {
+        labelWithScores();
+        for (int i = 0; i < 7; i++) downloaded("m" + i, "Name " + i + " <s" + i + "@ex.com>", "Subject", 0.40 - i * 0.01);
+        downloaded("same-sender", "Other Name <S0@ex.com>", "Different subject", 0.44);
+
+        assertEquals(List.of("same-sender", "m1", "m2", "m3", "m4"), asked());
+    }
+
+    @Test
+    void doesNotAskAgainAboutAnotherCopyOfAnAnsweredEmail() {
+        labelWithScores();
+        labeled("receipt-1", "Shop <s@ex.com>", "Order #123 received", true);
+        downloaded("receipt-2", "Shop <s@ex.com>", "Order #98765 received", 0.40);
+        downloaded("notice-1", "News <n@ex.com>", "Week 1", 0.40);
+        downloaded("notice-2", "News <n@ex.com>", "Week 2", 0.40);
+        ignoredEmailRepository.save(new IgnoredEmail("notice-1", jobs.getId()));
+        downloaded("shipped", "Shop <s@ex.com>", "Order #123 shipped", 0.35);
+
+        assertEquals(List.of("shipped"), asked());
+    }
+
+    @Test
+    void looksAtEveryDownloadedEmailNotJustRecentOnes() {
+        labelWithScores();
+        for (int i = 0; i < 150; i++) downloaded("new-" + i, "n@ex.com", "New " + (char) (i + 1000), 0.01);
+        cachedEmailRepository.save(new CachedEmail("old", "o@ex.com", "Old", "Body", Instant.parse("2020-01-01T00:00:00Z")));
+        scores.put("old", 0.40);
+
+        assertEquals(List.of("old"), asked());
     }
 
     @Test

@@ -56,8 +56,6 @@ export type ReviewQueueItem = {
   snippet: string;
   emailDate: string;
   score: number;
-  alreadyLabeled: boolean;
-  bucket: "borderline" | "top";
 };
 
 export type ReviewQueueResponse = {

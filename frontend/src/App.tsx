@@ -502,30 +502,22 @@ export default function App() {
                 onDelete={() => handleDeleteLabel(activeLabel)}
               />
 
-              {activeLabel.usesTrainedModel &&
-                (hiddenReviewIds.has(activeLabel.id) ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setHiddenReviewIds((prev) => {
-                        const next = new Set(prev);
-                        next.delete(activeLabel.id);
-                        return next;
-                      })
-                    }
-                    className="text-sm text-gray-600 hover:text-gray-900 hover:underline"
-                  >
-                    Show quick review
-                  </button>
-                ) : (
-                  <QuickReviewPanel
-                    key={activeLabel.id}
-                    label={activeLabel}
-                    refreshKey={reviewRefreshKey}
-                    onHide={() => setHiddenReviewIds((prev) => new Set(prev).add(activeLabel.id))}
-                    onAnswered={handleReviewAnswered}
-                  />
-                ))}
+              {activeLabel.usesTrainedModel && (
+                <QuickReviewPanel
+                  key={activeLabel.id}
+                  label={activeLabel}
+                  refreshKey={reviewRefreshKey}
+                  isHidden={hiddenReviewIds.has(activeLabel.id)}
+                  onToggleHidden={() =>
+                    setHiddenReviewIds((prev) => {
+                      const next = new Set(prev);
+                      if (!next.delete(activeLabel.id)) next.add(activeLabel.id);
+                      return next;
+                    })
+                  }
+                  onAnswered={handleReviewAnswered}
+                />
+              )}
 
               {(activeLabel.usesTrainedModel || emails.length > 0) && (
                 <EmailList

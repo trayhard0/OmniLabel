@@ -50,6 +50,27 @@ is a separate inbox. The settings were not changed for this data, and the sampli
 - With about 250 training emails per person, 40 answers cover a sixth of the pool, which helps that row.
 - The paper's scores are not comparable: it measures accuracy with far more training email.
 
+## Which Emails to Ask About
+
+The app asks the user about emails it nearly labeled: unlabeled ones scoring from 0.15 up to the 0.45
+cutoff, at most 5 at a time, one per sender, and none when nothing qualifies. The earlier rule always
+asked 5: the 3 scores closest to the cutoff plus the 2 highest. Simulated from 5 examples through 8
+rounds of questions, on 3 splits that were not used to choose 0.15. The user also removes one wrongly
+labeled email per round.
+
+| Rule | Questions per label | Answered "yes" | Familiar senders (P / R) | Unseen senders (P / R) |
+| --- | ---: | ---: | --- | --- |
+| Before any questions | 0 | | 0.943 / 0.537 | 0.931 / 0.228 |
+| Always 5 | 40 | 58% | **0.901** / 0.847 | **0.873 / 0.682** |
+| **Near misses only** | **22** | 51% | 0.880 / **0.873** | 0.826 / 0.613 |
+
+- For familiar senders, about half the questions find more of the right emails, at 2 points lower precision.
+- For unseen senders it ends behind on both, after about half as many questions.
+- The removals matter. Without them, precision ends at 0.846 (familiar) and 0.767 (unseen), against
+  0.878 and 0.846 for the earlier rule.
+- About half of the emails scoring 0.15 to 0.20 truly belong, and 80% of those from 0.35 to 0.45.
+  Below 0.05 only 3% do.
+
 ## Earlier Experiments
 
 Everything below was measured with the earlier labels, and is kept because it is how the settings were chosen.
@@ -116,7 +137,7 @@ Implemented in `ml-service/config.py` and `ml-service/label_model.py`:
 
 ## Quick Review Active Learning
 
-The Quick Review queue presents 5 unverified candidates per batch: **3 borderline** (smallest `|score - 0.45|`) plus **2 top-scoring**. Each `yes` becomes a confirmed positive and Gmail tag; each `no` becomes an explicit negative rejection.
+This tested the earlier question rule, since replaced (see [Which Emails to Ask About](#which-emails-to-ask-about)). It presented 5 unverified candidates per batch: **3 borderline** (smallest `|score - 0.45|`) plus **2 top-scoring**. Each `yes` becomes a confirmed positive and Gmail tag; each `no` becomes an explicit negative rejection.
 
 | Setup (`k=5`, `thr=0.45`, 10-seed mean) | Answers | `frozen250 / familiar` (P/R · F0.5) | `frozen250 / sdisj` (P/R · F0.5) | `frozen1000 / familiar` (P/R · F0.5) | `frozen1000 / sdisj` (P/R · F0.5) |
 | --- | ---: | --- | --- | --- | --- |
@@ -145,6 +166,9 @@ cd ml-service
 # Current results
 .\.venv\Scripts\python.exe benchmark\measure.py --senders familiar
 .\.venv\Scripts\python.exe benchmark\measure.py --senders unseen
+# Which emails to ask about (about 5 minutes; without --report it uses the splits that chose the rule)
+.\.venv\Scripts\python.exe benchmark\measure_questions.py --rules mix,0.15 --report --fixes 1
+
 # Enron (the first build downloads 443 MB)
 .\.venv\Scripts\python.exe benchmark\build_enron.py
 .\.venv\Scripts\python.exe benchmark\measure_enron.py

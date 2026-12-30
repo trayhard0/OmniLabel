@@ -1033,9 +1033,7 @@ public class LabelSyncService {
             String subject,
             String snippet,
             Instant emailDate,
-            double score,
-            boolean alreadyLabeled,
-            String bucket
+            double score
     ) {}
 
     public record ReviewQueueResponse(
@@ -1044,103 +1042,78 @@ public class LabelSyncService {
             int candidatesScored
     ) {}
 
-    private static final int REVIEW_QUEUE_MAX_CANDIDATES = 120;
+    /** Below this the model is sure an email does not belong. Chosen with benchmark/measure_questions.py. */
+    static final double NEAR_MISS_FLOOR = 0.15;
 
     /**
-     * Build a compact Yes/No review batch using the single global threshold:
-     * ~60% borderline (closest to threshold) + ~40% top-scoring unverified emails.
-     * Purely score-based and local. Skipped IDs are passed by the caller so Skip
-     * never records negative feedback.
+     * Up to limit downloaded emails the model nearly labeled, closest to the cutoff first. The user
+     * never sees these otherwise, while a wrongly labeled email can simply be removed. Returns fewer,
+     * or none, when the model is not unsure about enough of them.
+     *
+     * One question per sender, and none about an email the user has already answered in another copy.
      */
     @Transactional(readOnly = true)
     public ReviewQueueResponse getReviewQueue(Long labelId, int limit, Set<String> skipIds) {
         SmartLabel label = smartLabelRepository.findById(labelId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + labelId));
-        if (!usesTrainedModel(labelId)) {
-            return new ReviewQueueResponse(Collections.emptyList(), 0.45, 0);
+        ReviewQueueResponse nothing = new ReviewQueueResponse(List.of(), 0.45, 0);
+        if (!usesTrainedModel(labelId)) return nothing;
+
+        Set<String> settled = new HashSet<>(skipIds != null ? skipIds : Set.of());
+        Set<String> answered = new HashSet<>();
+        for (LabeledEmail le : labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(labelId)) {
+            settled.add(le.getId());
+            if (le.isExample() || le.isUserCorrected()) answered.add(le.getId());
         }
+        ignoredEmailRepository.findBySmartLabelId(labelId).forEach(i -> answered.add(i.getEmailId()));
+        settled.addAll(answered);
 
-        int cappedLimit = Math.max(1, Math.min(limit, 10));
-        List<LabeledEmail> labelRows = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(labelId);
-        Set<String> verifiedIds = labelRows.stream()
-                .filter(le -> le.isExample() || le.isUserCorrected())
-                .map(LabeledEmail::getId)
-                .collect(Collectors.toSet());
-        Set<String> labeledUnverifiedIds = labelRows.stream()
-                .filter(le -> !le.isExample() && !le.isUserCorrected())
-                .map(LabeledEmail::getId)
-                .collect(Collectors.toSet());
-        Set<String> ignoredIds = ignoredEmailRepository.findBySmartLabelId(labelId).stream()
-                .map(IgnoredEmail::getEmailId)
-                .collect(Collectors.toSet());
-        Set<String> skipped = skipIds != null ? skipIds : Collections.emptySet();
+        List<CachedEmail> downloaded = cachedEmailRepository.findAll();
+        Set<String> answeredCopies = downloaded.stream().filter(e -> answered.contains(e.getId()))
+                .map(LabelSyncService::repeatKey).collect(Collectors.toSet());
+        Map<String, CachedEmail> open = downloaded.stream()
+                .filter(e -> !settled.contains(e.getId()) && !answeredCopies.contains(repeatKey(e)))
+                .collect(Collectors.toMap(CachedEmail::getId, e -> e));
+        if (open.isEmpty()) return nothing;
 
-        List<CachedEmail> candidates = cachedEmailRepository.findAll().stream()
-                .filter(ce -> !verifiedIds.contains(ce.getId())
-                        && !ignoredIds.contains(ce.getId())
-                        && !skipped.contains(ce.getId()))
-                .sorted(Comparator.comparing(CachedEmail::getEmailDate, Comparator.nullsLast(Comparator.reverseOrder())))
-                .limit(REVIEW_QUEUE_MAX_CANDIDATES)
-                .toList();
-
-        if (candidates.isEmpty()) {
-            return new ReviewQueueResponse(Collections.emptyList(), 0.45, 0);
-        }
-
-        List<MlClient.EmailBatchItem> items = candidates.stream()
-                .map(LabelSyncService::toBatchItem)
-                .toList();
+        List<MlClient.EmailBatchItem> items = open.values().stream().map(LabelSyncService::toBatchItem).toList();
         MlClient.TrainedClassifyResponse resp;
         try {
             resp = mlClient.classifyTrained(modelKey(label), items);
-        } catch (MlClient.LabelNotTrainedException nte) {
-            boolean trained = retrainLabel(labelId);
-            if (!trained) {
-                return new ReviewQueueResponse(Collections.emptyList(), 0.45, 0);
-            }
+        } catch (MlClient.LabelNotTrainedException e) {
+            if (!retrainLabel(labelId)) return nothing;
             resp = mlClient.classifyTrained(modelKey(label), items);
         }
 
-        double thr = resp.threshold_used() > 0 ? resp.threshold_used() : 0.45;
-        Map<String, CachedEmail> byId = candidates.stream()
-                .collect(Collectors.toMap(CachedEmail::getId, ce -> ce, (a, b) -> a));
-
-        List<MlClient.TrainedItemResult> scored = resp.results() != null ? resp.results() : Collections.emptyList();
-        if (scored.isEmpty()) {
-            return new ReviewQueueResponse(Collections.emptyList(), thr, 0);
-        }
-
-        int nBorder = Math.min(scored.size(), (int) Math.round(cappedLimit * 0.6));
-        List<ReviewQueueItem> chosen = new ArrayList<>(cappedLimit);
-        Set<String> pickedIds = new HashSet<>();
-
-        List<MlClient.TrainedItemResult> byBorder = new ArrayList<>(scored);
-        byBorder.sort(Comparator.comparingDouble(r -> Math.abs(r.score() - thr)));
-        for (MlClient.TrainedItemResult r : byBorder) {
-            if (chosen.size() >= nBorder) break;
-            CachedEmail ce = byId.get(r.id());
-            if (ce != null && pickedIds.add(ce.getId())) {
-                chosen.add(new ReviewQueueItem(
-                        ce.getId(), safe(ce.getSender()), safe(ce.getSubject()), safe(ce.getSnippet()),
-                        ce.getEmailDate(), r.score(), labeledUnverifiedIds.contains(ce.getId()), "borderline"
-                ));
+        double cutoff = resp.threshold_used() > 0 ? resp.threshold_used() : 0.45;
+        List<ReviewQueueItem> chosen = new ArrayList<>();
+        Set<String> senders = new HashSet<>();
+        List<MlClient.TrainedItemResult> nearMisses = resp.results().stream()
+                .filter(r -> r.score() >= NEAR_MISS_FLOOR && r.score() < cutoff && open.containsKey(r.id()))
+                .sorted(Comparator.comparingDouble(MlClient.TrainedItemResult::score).reversed())
+                .toList();
+        for (MlClient.TrainedItemResult r : nearMisses) {
+            if (chosen.size() >= Math.max(1, Math.min(limit, 10))) break;
+            CachedEmail e = open.get(r.id());
+            if (senders.add(senderAddress(e))) {
+                chosen.add(new ReviewQueueItem(e.getId(), safe(e.getSender()), safe(e.getSubject()),
+                        safe(e.getSnippet()), e.getEmailDate(), r.score()));
             }
         }
+        return new ReviewQueueResponse(chosen, cutoff, items.size());
+    }
 
-        List<MlClient.TrainedItemResult> byTop = new ArrayList<>(scored);
-        byTop.sort((a, b) -> Double.compare(b.score(), a.score()));
-        for (MlClient.TrainedItemResult r : byTop) {
-            if (chosen.size() >= cappedLimit) break;
-            CachedEmail ce = byId.get(r.id());
-            if (ce != null && pickedIds.add(ce.getId())) {
-                chosen.add(new ReviewQueueItem(
-                        ce.getId(), safe(ce.getSender()), safe(ce.getSubject()), safe(ce.getSnippet()),
-                        ce.getEmailDate(), r.score(), labeledUnverifiedIds.contains(ce.getId()), "top"
-                ));
-            }
-        }
+    private static String senderAddress(CachedEmail e) {
+        String from = safe(e.getSender()).toLowerCase(Locale.ROOT);
+        int open = from.lastIndexOf('<');
+        int close = from.indexOf('>', open + 1);
+        return (open >= 0 && close > open ? from.substring(open + 1, close) : from).trim();
+    }
 
-        return new ReviewQueueResponse(chosen, thr, scored.size());
+    /** The same for copies of a repeated email, such as a weekly notice or numbered receipts. */
+    private static String repeatKey(CachedEmail e) {
+        String subject = safe(e.getSubject()).isBlank() ? safe(e.getSnippet()) : e.getSubject();
+        return senderAddress(e) + "|" + subject.toLowerCase(Locale.ROOT).replaceAll("\\d+", "").replaceAll("\\s+", " ").trim();
     }
 
     /**
