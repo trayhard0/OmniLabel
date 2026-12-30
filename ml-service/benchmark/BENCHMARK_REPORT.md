@@ -71,6 +71,22 @@ labeled email per round.
 - About half of the emails scoring 0.15 to 0.20 truly belong, and 80% of those from 0.35 to 0.45.
   Below 0.05 only 3% do.
 
+## Tried and Not Used: Full Email Text
+
+The classifier reads the sender, subject and Gmail's short preview. Replacing the preview words with
+the first 400 characters of the body was the best of nine ways to use the full text, chosen on separate splits.
+
+| Test (precision / recall) | Preview | First 400 characters |
+| --- | --- | --- |
+| Personal inbox, familiar senders | 0.888 / 0.737 | 0.906 / 0.744 |
+| Personal inbox, unseen senders | 0.876 / 0.474 | 0.888 / 0.516 |
+| Application rejections only, familiar senders | 0.462 / 0.509 | 0.559 / 0.576 |
+| Enron, familiar senders (3 splits) | 0.850 / 0.357 | 0.856 / 0.354 |
+| Enron, unseen senders (3 splits) | 0.811 / 0.134 | 0.808 / 0.140 |
+
+It was not adopted. The gain is about 2 points of precision on one inbox and none on Enron, while
+reading a full message costs three times as much of Gmail's quota (60 units instead of 20).
+
 ## Earlier Experiments
 
 Everything below was measured with the earlier labels, and is kept because it is how the settings were chosen.
