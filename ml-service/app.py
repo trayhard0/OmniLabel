@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import sqlite3
 import threading
 import time
 from typing import Dict, List, Optional
@@ -11,19 +12,29 @@ import classifier
 import config
 import embedder
 import label_model
+from vector_store import VectorStore
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    store = None
     try:
         print("[OmniLabel] Loading local SentenceTransformer...")
         embedder.get_embedder()
+        try:
+            store = VectorStore(config.VECTOR_STORE_PATH, config.EMBEDDING_MODEL_NAME)
+            embedder.use_store(store)
+        except (sqlite3.Error, OSError) as e:
+            print(f"[OmniLabel] Embeddings will not be saved: {e}")
         classifier.get_negative_vectors()
         classifier.get_state_vectors()
         print("[OmniLabel] ML Service ready.")
     except Exception as e:
         print(f"[OmniLabel] Warning during startup: {e}")
     yield
+    if store is not None:
+        embedder.use_store(None)
+        store.close()
 
 
 app = FastAPI(title="OmniLabel ML Service", version="4.0.0", lifespan=lifespan)
@@ -168,6 +179,13 @@ def health():
         trained_labels=count,
         global_threshold=config.LABEL_MODEL_THRESHOLD,
     )
+
+
+@app.delete("/saved-embeddings")
+def clear_saved_embeddings():
+    """Part of a full reset: forget everything derived from the user's emails."""
+    embedder.clear_store()
+    return {"cleared": True}
 
 
 @app.post("/classify", response_model=ClassifyResponse)

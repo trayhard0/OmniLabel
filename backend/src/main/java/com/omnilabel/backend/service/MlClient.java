@@ -204,6 +204,18 @@ public class MlClient {
         }
     }
 
+    /** Forget the embeddings saved for the user's emails. Part of a full reset. */
+    public void clearSavedEmbeddings() {
+        try {
+            HttpRequest req = HttpRequest.newBuilder().uri(URI.create(mlServiceUrl + "/saved-embeddings"))
+                    .timeout(Duration.ofSeconds(10)).DELETE().build();
+            int status = HTTP.send(req, HttpResponse.BodyHandlers.discarding()).statusCode();
+            if (status != 200) log.warn("Saved embeddings were not cleared: HTTP {}", status);
+        } catch (Exception e) {
+            log.warn("Saved embeddings were not cleared: {}", e.toString());
+        }
+    }
+
     public BatchClassifyResponse classifyBatchWithTiming(String labelId, String categoryPrompt, List<EmailBatchItem> items) {
         if (items == null || items.isEmpty()) {
             return new BatchClassifyResponse(Collections.emptyList(), 0, 0.0);

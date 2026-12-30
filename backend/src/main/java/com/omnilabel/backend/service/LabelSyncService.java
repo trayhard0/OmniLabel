@@ -1383,6 +1383,8 @@ public class LabelSyncService {
             log.warn("Failed to delete labels from Gmail during hard reset: {}", e.getMessage());
         }
 
+        mlClient.clearSavedEmbeddings();
+
         // 5. Remove all custom labels (slug not in DEFAULT_SLUGS) from database
         for (SmartLabel label : allLabels) {
             if (!DEFAULT_SLUGS.contains(label.getSlug())) {

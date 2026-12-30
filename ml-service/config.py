@@ -4,6 +4,9 @@ from pathlib import Path
 # Paths
 BASE_DIR = Path(__file__).resolve().parent
 
+# Saved embeddings live with the app's other private files, outside the repository
+VECTOR_STORE_PATH = Path(os.getenv("OMNILABEL_HOME") or Path.home() / ".omnilabel") / "vectors.db"
+
 # Sentence Transformer Configuration
 EMBEDDING_MODEL_NAME = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
 
