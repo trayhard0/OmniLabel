@@ -4,10 +4,12 @@ import com.omnilabel.backend.dto.EmailDto;
 import com.omnilabel.backend.dto.SyncProgressEvent;
 import com.omnilabel.backend.dto.SyncResultDto;
 import com.omnilabel.backend.model.CachedEmail;
+import com.omnilabel.backend.model.GmailMember;
 import com.omnilabel.backend.model.IgnoredEmail;
 import com.omnilabel.backend.model.LabeledEmail;
 import com.omnilabel.backend.model.SmartLabel;
 import com.omnilabel.backend.repository.CachedEmailRepository;
+import com.omnilabel.backend.repository.GmailMemberRepository;
 import com.omnilabel.backend.repository.IgnoredEmailRepository;
 import com.omnilabel.backend.repository.LabeledEmailRepository;
 import com.omnilabel.backend.repository.SmartLabelRepository;
@@ -46,25 +48,30 @@ public class LabelSyncService {
     private final LabeledEmailRepository labeledEmailRepository;
     private final CachedEmailRepository cachedEmailRepository;
     private final IgnoredEmailRepository ignoredEmailRepository;
+    private final GmailMemberRepository gmailMemberRepository;
 
     public LabelSyncService(GmailClient gmailClient,
                             MlClient mlClient,
                             SmartLabelRepository smartLabelRepository,
                             LabeledEmailRepository labeledEmailRepository,
                             CachedEmailRepository cachedEmailRepository,
-                            IgnoredEmailRepository ignoredEmailRepository) {
+                            IgnoredEmailRepository ignoredEmailRepository,
+                            GmailMemberRepository gmailMemberRepository) {
         this.gmailClient = gmailClient;
         this.mlClient = mlClient;
         this.smartLabelRepository = smartLabelRepository;
         this.labeledEmailRepository = labeledEmailRepository;
         this.cachedEmailRepository = cachedEmailRepository;
         this.ignoredEmailRepository = ignoredEmailRepository;
+        this.gmailMemberRepository = gmailMemberRepository;
     }
 
     public static final int DESIGN_K = 10;
     public static final int CLIFF_TARGET = 40;
     private static final int SAMPLED_NEG_TARGET = 200;
     private static final int SYNC_DIFF_MAX_CHECK = 30;
+    /** Emails labeled in Gmail that one check reads. The rest wait for the next check. */
+    private static final int MAX_LEARNED_PER_CHECK = 50;
     /** Stop calling ml-service after this many failed batches in a row, so an outage cannot stall a sync. */
     private static final int MAX_CONSECUTIVE_BATCH_FAILURES = 2;
 
@@ -294,7 +301,21 @@ public class LabelSyncService {
         Set<String> tagged = gmailClient.batchAddLabel(new ArrayList<>(messageIds), gmailLabel);
         if (!tagged.isEmpty()) {
             labeledEmailRepository.setGmailTagged(labelId, tagged, true);
+            // So a label we added is never mistaken for one the user added, even after its row is gone
+            rememberGmailMembers(labelId, tagged);
         }
+    }
+
+    private void rememberGmailMembers(Long labelId, Collection<String> ids) {
+        Set<String> known = gmailMemberRepository.findEmailIds(labelId);
+        gmailMemberRepository.saveAll(ids.stream().filter(id -> !known.contains(id)).distinct()
+                .map(id -> new GmailMember(labelId, id)).toList());
+    }
+
+    /** Call when a label is deleted, here or in Gmail. */
+    public void forgetGmailMembers(Long labelId, boolean labelIsNowEmpty) {
+        gmailMemberRepository.deleteByLabel(labelId);
+        smartLabelRepository.setGmailMembersKnown(labelId, labelIsNowEmpty);
     }
 
     /**
@@ -302,10 +323,11 @@ public class LabelSyncService {
      *   1. If the whole Gmail label is gone, queue its emails for re-tagging.
      *   2. Retry tags Gmail has not accepted yet.
      *   3. Record emails the user unlabeled in Gmail as rejections.
+     *   4. Learn from emails the user labeled in Gmail.
      * Only a message Gmail confirms is present without the label counts as an unlabel.
-     * Returns true if any unlabel was recorded (caller should retrain).
+     * Returns true if the user changed anything there (caller should retrain).
      */
-    public boolean reconcileGmailUnlabels(SmartLabel label) throws Exception {
+    public boolean learnFromGmail(SmartLabel label) throws Exception {
         List<LabeledEmail> existing = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(label.getId());
         String gmailLabelId = gmailClient.fetchLabelId(label.getGmailLabelName());
         if (gmailLabelId == null) {
@@ -315,17 +337,19 @@ public class LabelSyncService {
                 labeledEmailRepository.setGmailTagged(label.getId(), ids, false);
             }
             gmailClient.ensureLabelExists(label.getGmailLabelName());
+            forgetGmailMembers(label.getId(), true);
             tagInGmail(label.getId(), label.getGmailLabelName(), ids);
             return false;
         }
         tagInGmail(label.getId(), label.getGmailLabelName(),
                 existing.stream().filter(le -> !le.isGmailTagged()).map(LabeledEmail::getId).toList());
 
+        Set<String> inGmail = new HashSet<>(gmailClient.listMessageIdsWithLabel(gmailLabelId));
         int checked = 0;
         boolean changed = false;
         for (LabeledEmail le : existing) {
             if (checked >= SYNC_DIFF_MAX_CHECK) break;
-            if (le.isExample() || !le.isGmailTagged()) continue;
+            if (!le.isGmailTagged() || inGmail.contains(le.getId())) continue;
             checked++;
             GmailClient.MessageState state = gmailClient.getMessageState(le.getId());
             if (state.status() == GmailClient.MessageState.Status.PRESENT && !state.labelIds().contains(gmailLabelId)) {
@@ -335,7 +359,58 @@ public class LabelSyncService {
                 log.info("Sync-diff detected Gmail unlabel for {} under '{}'", le.getId(), label.getName());
             }
         }
-        return changed;
+        return learnAddedInGmail(label, inGmail) > 0 || changed;
+    }
+
+    /**
+     * Emails that newly appeared under the label in Gmail were put there by the user, so each one is
+     * a confirmed example. The first look only records what is there: those labels may be old, or
+     * left over from an earlier removal that Gmail did not accept.
+     */
+    private int learnAddedInGmail(SmartLabel label, Set<String> inGmail) throws Exception {
+        Long labelId = label.getId();
+        if (inGmail.size() >= GmailClient.LABEL_LISTING_LIMIT) {
+            log.info("'{}' holds too many emails in Gmail to tell which ones are new", label.getName());
+            return 0;
+        }
+        Set<String> known = gmailMemberRepository.findEmailIds(labelId);
+        Set<String> ours = labeledEmailRepository.findBySmartLabelIdOrderByEmailDateDesc(labelId).stream()
+                .map(LabeledEmail::getId).collect(Collectors.toSet());
+        List<String> added = !smartLabelRepository.areGmailMembersKnown(labelId) ? List.of()
+                : inGmail.stream().filter(id -> !known.contains(id) && !ours.contains(id)).sorted().toList();
+
+        List<EmailDto> fetched = added.isEmpty() ? List.of() : gmailClient.fetchEmails(
+                added.subList(0, Math.min(added.size(), MAX_LEARNED_PER_CHECK)), this::cachedAsDto).emails();
+        Set<String> waiting = new HashSet<>(added);
+        for (EmailDto e : fetched) {
+            Instant date = e.internalDate() > 0 ? Instant.ofEpochMilli(e.internalDate()) : parseDate(e.date());
+            if (!cachedEmailRepository.existsById(e.id())) {
+                cachedEmailRepository.save(new CachedEmail(e.id(), e.from(), e.subject(), e.snippet(), date, e.isPromotional()));
+            }
+            ignoredEmailRepository.findBySmartLabelId(labelId).stream()
+                    .filter(i -> i.getEmailId().equals(e.id())).forEach(ignoredEmailRepository::delete);
+            LabeledEmail le = new LabeledEmail(e.id(), label, e.from(), e.subject(), e.snippet(), date, 1.0f, "gmail-user");
+            le.setUserCorrected(true);
+            le.setGmailTagged(true);
+            labeledEmailRepository.save(le);
+            waiting.remove(e.id());
+        }
+
+        // Emails that could not be read stay unknown, so the next check tries them again
+        rememberGmailMembers(labelId, inGmail.stream().filter(id -> !waiting.contains(id)).toList());
+        List<String> left = known.stream().filter(id -> !inGmail.contains(id)).toList();
+        if (!left.isEmpty()) gmailMemberRepository.deleteMembers(labelId, left);
+        smartLabelRepository.setGmailMembersKnown(labelId, true);
+        if (!fetched.isEmpty()) log.info("Learned from {} emails labeled in Gmail under '{}'", fetched.size(), label.getName());
+        return fetched.size();
+    }
+
+    private EmailDto cachedAsDto(String id) {
+        return cachedEmailRepository.findById(id)
+                .filter(ce -> ce.getEmailDate() != null)
+                .map(ce -> new EmailDto(ce.getId(), ce.getSender(), ce.getSubject(), ce.getSnippet(), "",
+                        ce.getEmailDate().toEpochMilli(), Boolean.TRUE.equals(ce.getIsPromotional())))
+                .orElse(null);
     }
 
     private void recordRejection(String messageId, Long labelId) {
@@ -381,18 +456,7 @@ public class LabelSyncService {
             List<EmailDto> live = gmailClient.fetchPickerEmails(
                     limit,
                     trimmedQuery,
-                    msgId -> cachedEmailRepository.findById(msgId)
-                            .filter(ce -> ce.getEmailDate() != null)
-                            .map(ce -> new EmailDto(
-                                    ce.getId(),
-                                    ce.getSender(),
-                                    ce.getSubject(),
-                                    ce.getSnippet(),
-                                    "",
-                                    ce.getEmailDate().toEpochMilli(),
-                                    Boolean.TRUE.equals(ce.getIsPromotional())
-                            ))
-                            .orElse(null)
+                    this::cachedAsDto
             );
 
             List<CachedEmail> out = new ArrayList<>(live.size());
@@ -528,8 +592,8 @@ public class LabelSyncService {
         // Line up with Gmail first. This also creates the Gmail label on the first sync.
         String gmailLabelName = label.getGmailLabelName();
         try {
-            // Retry pending tags and detect manual unlabels done directly inside Gmail
-            if (reconcileGmailUnlabels(label)) {
+            // Retry pending tags and learn from labels the user added or removed inside Gmail
+            if (learnFromGmail(label)) {
                 ignoredIds.clear();
                 ignoredEmailRepository.findBySmartLabelId(label.getId())
                         .forEach(ie -> ignoredIds.add(ie.getEmailId()));
@@ -1226,8 +1290,14 @@ public class LabelSyncService {
         }
 
         int addedFromGmail = 0;
+        try {
+            addedFromGmail = learnAddedInGmail(label, gmailIds);
+            needsRetrain |= addedFromGmail > 0;
+        } catch (Exception e) {
+            log.warn("Could not read emails labeled in Gmail under '{}': {}", label.getName(), e.getMessage());
+        }
         for (String gid : gmailIds) {
-            if (!dbIds.contains(gid)) {
+            if (!dbIds.contains(gid) && !labeledEmailRepository.existsByIdAndSmartLabelId(gid, labelId)) {
                 var ceOpt = cachedEmailRepository.findById(gid);
                 if (ceOpt.isPresent()) {
                     CachedEmail ce = ceOpt.get();
@@ -1383,6 +1453,8 @@ public class LabelSyncService {
             log.warn("Failed to delete labels from Gmail during hard reset: {}", e.getMessage());
         }
 
+        gmailMemberRepository.deleteAll();
+        allLabels.forEach(label -> label.setGmailMembersKnown(false));
         mlClient.clearSavedEmbeddings();
 
         // 5. Remove all custom labels (slug not in DEFAULT_SLUGS) from database

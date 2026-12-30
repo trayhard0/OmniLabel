@@ -5,6 +5,8 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.ColumnDefault;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -15,6 +17,8 @@ import java.util.List;
 @Getter
 @Setter
 @NoArgsConstructor
+// Write only changed columns, so saving a label cannot undo gmailMembersKnown, which a query sets
+@DynamicUpdate
 public class SmartLabel {
 
     @Id
@@ -43,6 +47,11 @@ public class SmartLabel {
     private int modelVersion = 0;
 
     private Instant lastTrainedAt;
+
+    /** Whether GmailMember lists this label's emails yet. Until it does, nobody can say what the user added. */
+    @Column(nullable = false)
+    @ColumnDefault("false")
+    private boolean gmailMembersKnown = false;
 
     @JsonIgnore
     @OneToMany(mappedBy = "smartLabel", cascade = CascadeType.ALL, orphanRemoval = true)

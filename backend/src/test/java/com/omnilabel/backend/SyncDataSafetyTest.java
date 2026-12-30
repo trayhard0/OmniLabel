@@ -295,4 +295,115 @@ class SyncDataSafetyTest {
 
         assertTrue(gmail.reads.get() < 80, "read " + gmail.reads.get());
     }
+
+    /** The user labels a message inside Gmail. */
+    private void labelInGmail(String id) {
+        gmail.messages.computeIfAbsent(id, k -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add("L-Jobs");
+    }
+
+    private boolean isConfirmed(String id) {
+        return labeledRepo.findByIdAndSmartLabelId(id, jobs.getId()).map(LabeledEmail::isUserCorrected).orElse(false);
+    }
+
+    @Test
+    void anEmailTheUserLabelsInGmailBecomesAnExample() throws Exception {
+        storedAndTagged("seed", true);
+        assertFalse(service.learnFromGmail(jobs));
+
+        labelInGmail("by-hand");
+
+        assertTrue(service.learnFromGmail(jobs), "the caller has to retrain");
+        assertTrue(isConfirmed("by-hand"));
+        assertTrue(cachedRepo.existsById("by-hand"));
+        assertFalse(service.learnFromGmail(jobs), "learned once, not on every check");
+    }
+
+    @Test
+    void labelsAlreadyInGmailAtTheFirstCheckAreNotTakenAsFeedback() throws Exception {
+        storedAndTagged("seed", true);
+        labelInGmail("left-over");
+
+        assertFalse(service.learnFromGmail(jobs));
+        assertFalse(service.learnFromGmail(jobs));
+
+        assertEquals(1, labeledRepo.countBySmartLabelId(jobs.getId()));
+    }
+
+    @Test
+    void aRemovalGmailRefusedIsNotReadAsTheUserAddingTheLabel() throws Exception {
+        storedAndTagged("match-seed", true);
+        service.learnFromGmail(jobs);
+        gmail.addMessage("match-new", "INBOX");
+        syncAndGetFinalEvent();
+        await().atMost(Duration.ofSeconds(5)).until(() -> gmail.hasLabel("match-new", "Jobs"));
+        await().pollDelay(Duration.ofMillis(300)).until(() -> true);
+
+        gmail.rejectTagging = true;
+        service.untagEmail(jobs.getId(), "match-new");
+        assertTrue(gmail.hasLabel("match-new", "Jobs"), "Gmail still has it");
+
+        assertFalse(service.learnFromGmail(jobs));
+        assertTrue(ignoredRepo.existsByEmailIdAndSmartLabelId("match-new", jobs.getId()));
+    }
+
+    @Test
+    void relabelingInGmailTakesBackAnEarlierRemoval() throws Exception {
+        storedAndTagged("seed", true);
+        storedAndTagged("email", false);
+        service.learnFromGmail(jobs);
+        gmail.messages.get("email").remove("L-Jobs");
+        service.learnFromGmail(jobs);
+        assertTrue(ignoredRepo.existsByEmailIdAndSmartLabelId("email", jobs.getId()));
+
+        labelInGmail("email");
+        service.learnFromGmail(jobs);
+
+        assertTrue(isConfirmed("email"));
+        assertEquals(0, ignoredRepo.count());
+    }
+
+    @Test
+    void anUnreadableEmailLabeledInGmailIsTriedAgain() throws Exception {
+        storedAndTagged("seed", true);
+        service.learnFromGmail(jobs);
+        labelInGmail("by-hand");
+        gmail.unreadable.add("by-hand");
+        assertFalse(service.learnFromGmail(jobs));
+
+        gmail.unreadable.clear();
+        assertTrue(service.learnFromGmail(jobs));
+        assertTrue(isConfirmed("by-hand"));
+    }
+
+    @Test
+    void importingFromGmailLearnsAndRetrainsAndKeepsLearningAfterwards() throws Exception {
+        storedAndTagged("seed", true);
+        cachedRepo.save(new CachedEmail("other", "x@example.com", "Other", "Body", Instant.now()));
+        service.reconcileLabelFromGmail(jobs.getId());
+        labelInGmail("first");
+
+        assertEquals(1, service.reconcileLabelFromGmail(jobs.getId()).addedFromGmail());
+        assertTrue(isConfirmed("first"));
+        verify(ml).trainLabel(anyString(), anyList(), anyList(), anyList(), anyList(), anyInt());
+
+        labelInGmail("second");
+        assertTrue(service.learnFromGmail(jobs), "saving the label must not forget what Gmail held");
+        assertTrue(isConfirmed("second"));
+    }
+
+    @Test
+    void aRecreatedGmailLabelIsNotReadAsTheUserAddingEveryEmail() throws Exception {
+        storedAndTagged("seed", true);
+        storedAndTagged("guess", false);
+        service.learnFromGmail(jobs);
+        gmail.labels.clear();
+        gmail.messages.values().forEach(set -> set.remove("L-Jobs"));
+        gmailClient.clearCache();
+
+        service.learnFromGmail(jobs);
+        service.learnFromGmail(jobs);
+
+        assertFalse(isConfirmed("guess"));
+        assertEquals(0, ignoredRepo.count());
+    }
 }

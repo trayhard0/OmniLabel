@@ -215,6 +215,7 @@ public class SmartLabelController {
         }
 
         // 3. Delete from database
+        labelSyncService.forgetGmailMembers(id, false);
         smartLabelRepository.delete(label);
     }
 

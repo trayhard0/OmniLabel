@@ -227,7 +227,7 @@ public class AutoSyncService {
     }
 
     /**
-     * Picks up labels the user removed in Gmail and retries tags that did not go through. Returns
+     * Picks up labels the user added or removed in Gmail and retries tags that did not go through. Returns
      * the labels to use. A label the user deleted in Gmail is left alone, because recreating it
      * behind their back would undo their choice.
      */
@@ -244,7 +244,7 @@ public class AutoSyncService {
             }
             labelSyncService.automaticSyncLock().lock();
             try {
-                if (labelSyncService.reconcileGmailUnlabels(label)) {
+                if (labelSyncService.learnFromGmail(label)) {
                     changes++;
                     labelSyncService.retrainLabel(label.getId());
                 }

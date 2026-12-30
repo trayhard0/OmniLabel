@@ -768,6 +768,9 @@ public class GmailClient {
         return tagged;
     }
 
+    /** A label listing at least this long may be cut short. */
+    public static final int LABEL_LISTING_LIMIT = 2000;
+
     /**
      * Lists message IDs carrying a Gmail label, up to about 2000. Throws rather than returning a
      * partial list, because callers treat a missing ID as a change made by the user.
@@ -791,7 +794,7 @@ public class GmailClient {
                 }
             }
             pageToken = resp.getNextPageToken();
-        } while (pageToken != null && ids.size() < 2000);
+        } while (pageToken != null && ids.size() < LABEL_LISTING_LIMIT);
         return ids;
     }
 
