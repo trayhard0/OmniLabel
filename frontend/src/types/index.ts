@@ -150,5 +150,8 @@ export interface AutoSync {
   lastSuccessAt: string | null;
   changes: number;
   intervalMinutes: number;
+  /** Local time such as "08:50" when checking once a day, otherwise null. */
+  dailyAt: string | null;
+  nextCheckAt: string | null;
   startsWithWindows: boolean;
 }

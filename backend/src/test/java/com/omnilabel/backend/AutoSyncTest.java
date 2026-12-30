@@ -1,5 +1,6 @@
 package com.omnilabel.backend;
 
+import com.omnilabel.backend.controller.AutoSyncController;
 import com.omnilabel.backend.model.*;
 import com.omnilabel.backend.repository.*;
 import com.omnilabel.backend.service.AutoSyncService;
@@ -16,6 +17,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -27,6 +31,7 @@ import static org.mockito.Mockito.*;
 class AutoSyncTest {
 
     @Autowired private AutoSyncService autoSync;
+    @Autowired private AutoSyncController controller;
     @Autowired private GmailClient gmailClient;
     @Autowired private AutoSyncStateRepository stateRepo;
     @Autowired private SmartLabelRepository labelRepo;
@@ -46,6 +51,7 @@ class AutoSyncTest {
     @BeforeEach
     void setUp() {
         autoSync.setEnabled(false);
+        autoSync.setSchedule(10, null);
         labeledRepo.deleteAll();
         ignoredRepo.deleteAll();
         cachedRepo.deleteAll();
@@ -170,6 +176,96 @@ class AutoSyncTest {
         assertFalse(stored("jobs-1", jobs));
         runAt(minutes(11));
         assertTrue(stored("jobs-1", jobs));
+    }
+
+    @Test
+    void usesTheIntervalTheUserChose() {
+        autoSync.setSchedule(240, null);
+        autoSync.setEnabled(true);
+        runAt(minutes(1));
+        arrive("jobs-1", minutes(2));
+
+        runAt(minutes(239));
+        assertFalse(stored("jobs-1", jobs));
+        runAt(minutes(241));
+        assertTrue(stored("jobs-1", jobs));
+    }
+
+    /** A local time on a day after the test started, away from any midnight or clock change. */
+    private Instant onDay(int day, String time) {
+        return LocalDate.now().plusDays(day).atTime(LocalTime.parse(time)).atZone(ZoneId.systemDefault()).toInstant();
+    }
+
+    @Test
+    void checksOnceADayAtTheChosenTime() {
+        autoSync.setSchedule(10, LocalTime.of(8, 50));
+        autoSync.setEnabled(true);
+        runAt(onDay(1, "12:00")); // the first check, right after turning it on
+        assertEquals(onDay(2, "08:50"), autoSync.snapshot().nextCheckAt());
+        arrive("jobs-1", onDay(1, "13:00"));
+
+        runAt(onDay(2, "08:49"));
+        assertFalse(stored("jobs-1", jobs));
+        runAt(onDay(2, "08:50"));
+        assertTrue(stored("jobs-1", jobs));
+
+        arrive("jobs-2", onDay(2, "08:55"));
+        runAt(onDay(2, "20:00"));
+        assertFalse(stored("jobs-2", jobs), "only once a day");
+        runAt(onDay(3, "08:50"));
+        assertTrue(stored("jobs-2", jobs));
+    }
+
+    @Test
+    void aDailyCheckMissedWhileOffRunsAsSoonAsTheComputerIsBack() {
+        autoSync.setSchedule(10, LocalTime.of(8, 50));
+        autoSync.setEnabled(true);
+        runAt(onDay(1, "08:50"));
+        arrive("jobs-1", onDay(1, "15:00"));
+
+        runAt(onDay(4, "07:00"));
+        assertTrue(stored("jobs-1", jobs), "days 2 and 3 were missed");
+        assertEquals(onDay(4, "08:50"), autoSync.snapshot().nextCheckAt());
+    }
+
+    @Test
+    void aFailedDailyCheckIsRetriedTheSameMorning() {
+        autoSync.setSchedule(10, LocalTime.of(8, 50));
+        autoSync.setEnabled(true);
+        runAt(onDay(1, "08:50"));
+        arrive("jobs-1", onDay(1, "15:00"));
+        gmail.offline = true;
+        runAt(onDay(2, "08:50"));
+        gmail.offline = false;
+
+        runAt(onDay(2, "08:51"));
+
+        assertTrue(stored("jobs-1", jobs));
+        assertEquals(onDay(3, "08:50"), autoSync.snapshot().nextCheckAt());
+    }
+
+    @Test
+    void changingTheScheduleSkipsNoMail() {
+        autoSync.setEnabled(true);
+        runAt(onDay(1, "12:00"));
+        arrive("jobs-1", onDay(1, "12:05"));
+
+        autoSync.setSchedule(10, LocalTime.of(8, 50));
+        runAt(onDay(1, "12:30"));
+        assertFalse(stored("jobs-1", jobs));
+        runAt(onDay(2, "08:50"));
+
+        assertTrue(stored("jobs-1", jobs));
+    }
+
+    @Test
+    void theScheduleIsKeptWhenOnlyTurningItOffAndOn() {
+        controller.set(new AutoSyncController.Update(false, 240, null));
+        assertEquals(240, controller.set(new AutoSyncController.Update(false, null, null)).intervalMinutes());
+        assertEquals("08:50", controller.set(new AutoSyncController.Update(false, null, LocalTime.of(8, 50))).dailyAt());
+        assertNull(controller.set(new AutoSyncController.Update(false, 60, null)).dailyAt());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> controller.set(new AutoSyncController.Update(false, 1, null)));
     }
 
     @Test

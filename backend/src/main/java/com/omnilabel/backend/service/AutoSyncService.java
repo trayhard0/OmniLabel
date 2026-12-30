@@ -11,6 +11,10 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
@@ -26,9 +30,10 @@ public class AutoSyncService {
 
     private static final Logger log = LoggerFactory.getLogger(AutoSyncService.class);
 
-    static final Duration INTERVAL = Duration.ofMinutes(10);
+    public static final int DEFAULT_INTERVAL_MINUTES = 10;
+    private static final Duration MAX_RETRY_DELAY = Duration.ofMinutes(10);
     private static final Duration[] RETRY_DELAYS = {
-            Duration.ofMinutes(1), Duration.ofMinutes(2), Duration.ofMinutes(5), INTERVAL};
+            Duration.ofMinutes(1), Duration.ofMinutes(2), Duration.ofMinutes(5), MAX_RETRY_DELAY};
     /** Re-check a little before the saved moment, because Gmail can list a message late. */
     private static final Duration OVERLAP = Duration.ofHours(1);
     private static final int CHUNK = 48;
@@ -47,9 +52,10 @@ public class AutoSyncService {
     private final boolean scheduled;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private volatile Instant nextRun = Instant.EPOCH;
+    /** When to run regardless of the schedule: right after turning on, or after a failed run. */
+    private volatile Instant retryAt = null;
     private volatile String status = "waiting";
-    private volatile String message = "Starting up";
+    private volatile String message = "";
     private volatile long changes = 0;
     private int failedRuns = 0;
     private int unreadableRuns = 0;
@@ -70,18 +76,45 @@ public class AutoSyncService {
         this.scheduled = scheduled;
     }
 
-    public static int intervalMinutes() {
-        return (int) INTERVAL.toMinutes();
-    }
-
     public record Snapshot(boolean enabled, boolean running, String status, String message,
-                           Instant lastSuccessAt, long changes) {}
+                           Instant lastSuccessAt, long changes, int intervalMinutes, LocalTime dailyAt,
+                           Instant nextCheckAt) {}
 
     public Snapshot snapshot() {
         AutoSyncState state = state();
         return state.isEnabled()
-                ? new Snapshot(true, running.get(), status, message, state.getLastSuccessAt(), changes)
-                : new Snapshot(false, false, "off", "", state.getLastSuccessAt(), changes);
+                ? new Snapshot(true, running.get(), status, message, state.getLastSuccessAt(), changes,
+                        interval(state), state.getDailyAt(), retryAt != null ? retryAt : nextScheduled(state))
+                : new Snapshot(false, false, "off", "", state.getLastSuccessAt(), changes,
+                        interval(state), state.getDailyAt(), null);
+    }
+
+    /** Changing the schedule never skips mail, because each run starts from where the last one ended. */
+    public synchronized void setSchedule(int intervalMinutes, LocalTime dailyAt) {
+        AutoSyncState state = state();
+        state.setIntervalMinutes(intervalMinutes);
+        state.setDailyAt(dailyAt == null ? null : dailyAt.truncatedTo(ChronoUnit.MINUTES));
+        stateRepository.saveAndFlush(state);
+    }
+
+    private static int interval(AutoSyncState state) {
+        return state.getIntervalMinutes() == null ? DEFAULT_INTERVAL_MINUTES : state.getIntervalMinutes();
+    }
+
+    /**
+     * Counted from the last clean run, which is saved, so restarting does not cause an extra check
+     * and a daily check missed while the computer was off is already due when it comes back on.
+     */
+    private static Instant nextScheduled(AutoSyncState state) {
+        Instant last = state.getSyncedThrough();
+        if (last == null) return Instant.EPOCH;
+        if (state.getDailyAt() == null) {
+            return last.plus(Duration.ofMinutes(interval(state))).truncatedTo(ChronoUnit.SECONDS);
+        }
+        ZonedDateTime local = last.atZone(ZoneId.systemDefault());
+        Instant sameDay = local.toLocalDate().atTime(state.getDailyAt()).atZone(local.getZone()).toInstant();
+        return sameDay.isAfter(last) ? sameDay
+                : local.toLocalDate().plusDays(1).atTime(state.getDailyAt()).atZone(local.getZone()).toInstant();
     }
 
     /** Turning it on covers mail from now on. Older mail is what "Add emails" is for. */
@@ -95,7 +128,7 @@ public class AutoSyncService {
             unreadableRuns = 0;
             status = "waiting";
             message = "First check starts within a minute";
-            nextRun = Instant.EPOCH;
+            retryAt = Instant.EPOCH;
         }
         stateRepository.saveAndFlush(state);
         log.info("Automatic sync turned {}", enabled ? "on" : "off");
@@ -103,7 +136,7 @@ public class AutoSyncService {
 
     /**
      * Wakes often and compares clock times, so a computer returning from sleep syncs right away
-     * instead of finishing a ten-minute wait that was paused.
+     * instead of finishing a wait that was paused.
      */
     @Scheduled(initialDelay = 20_000, fixedDelay = 20_000)
     void tick() {
@@ -111,14 +144,22 @@ public class AutoSyncService {
     }
 
     void runIfDue(Instant now) {
-        boolean clockMovedBack = nextRun.isAfter(now.plus(INTERVAL));
-        if (!state().isEnabled() || (now.isBefore(nextRun) && !clockMovedBack)) return;
+        AutoSyncState state = state();
+        if (!state.isEnabled() || !isDue(state, now)) return;
         if (!running.compareAndSet(false, true)) return;
         try {
             run(now);
         } finally {
             running.set(false);
         }
+    }
+
+    private boolean isDue(AutoSyncState state, Instant now) {
+        Instant retry = retryAt;
+        boolean clockMovedBack = retry != null
+                ? retry.isAfter(now.plus(MAX_RETRY_DELAY))
+                : state.getSyncedThrough() != null && state.getSyncedThrough().isAfter(now.plusSeconds(1));
+        return clockMovedBack || !now.isBefore(retry != null ? retry : nextScheduled(state));
     }
 
     private void run(Instant now) {
@@ -141,7 +182,7 @@ public class AutoSyncService {
             }
             markSuccess(now);
             failedRuns = 0;
-            nextRun = now.plus(INTERVAL);
+            retryAt = null;
             status = "ok";
             List<String> notes = new ArrayList<>(result.notes());
             if (giveUp) notes.add(count(result.unreadable()) + " could not be read and were skipped");
@@ -151,7 +192,7 @@ public class AutoSyncService {
         } catch (GmailClient.SignInRequiredException e) {
             status = "sign-in-needed";
             message = "Google sign-in is needed. Click \"Add emails\" on a trained label to sign in.";
-            nextRun = now.plus(RETRY_DELAYS[0]);
+            retryAt = now.plus(RETRY_DELAYS[0]);
         } catch (ServiceDownException e) {
             log.warn("Automatic sync could not finish: {}", e.getCause().getMessage());
             retryLater(now, e.getMessage());
@@ -163,7 +204,7 @@ public class AutoSyncService {
 
     private void retryLater(Instant now, String reason) {
         Duration delay = RETRY_DELAYS[Math.min(failedRuns++, RETRY_DELAYS.length - 1)];
-        nextRun = now.plus(delay);
+        retryAt = now.plus(delay);
         status = "retrying";
         message = reason + ". Trying again in " + delay.toMinutes() + (delay.toMinutes() == 1 ? " minute." : " minutes.");
     }

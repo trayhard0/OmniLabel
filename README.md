@@ -156,8 +156,10 @@ powershell -ExecutionPolicy Bypass -File scripts\stop.ps1
    same newsletter.
 2. Click **Add emails** to scan 100 recent emails, or use the arrow next to it to scan 500.
 3. Go through the results. Click **Correct** or **Remove**, and answer the questions if there are any.
-4. Turn on **Auto-sync**. It checks for new mail every 10 minutes, starts when you log in to Windows,
-   and catches up on anything that arrived while the computer was off.
+4. Turn on **Auto-sync** and choose when it checks for new mail: every so often, from 10 minutes to
+   12 hours, or once a day at a time you pick. If you read your email at 9:00, set it to 8:50 and your
+   labels will be ready. It starts when you log in to Windows and catches up on anything it missed while
+   the computer was off.
 
 That's the setup done. From here you can stay in Gmail. If OmniLabel gets one wrong, fix the label
 there, and it will learn from the change.

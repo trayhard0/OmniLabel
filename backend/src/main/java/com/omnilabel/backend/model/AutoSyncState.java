@@ -6,6 +6,7 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.time.Instant;
+import java.time.LocalTime;
 
 /** The single saved row behind automatic sync. */
 @Entity
@@ -26,4 +27,10 @@ public class AutoSyncState {
     private Instant syncedThrough;
 
     private Instant lastSuccessAt;
+
+    /** Minutes between checks. Null means the default. Not used while dailyAt is set. */
+    private Integer intervalMinutes;
+
+    /** Check once a day at this local time instead of every few minutes. */
+    private LocalTime dailyAt;
 }

@@ -8,11 +8,15 @@ export async function fetchAutoSync(): Promise<AutoSync> {
   return r.json();
 }
 
-export async function setAutoSync(enabled: boolean): Promise<AutoSync> {
+export async function setAutoSync(update: {
+  enabled: boolean;
+  intervalMinutes?: number;
+  dailyAt?: string;
+}): Promise<AutoSync> {
   const r = await fetch("/api/auto-sync", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ enabled }),
+    body: JSON.stringify(update),
   });
   if (!r.ok) throw new Error(`Failed to change auto-sync: ${r.status}`);
   return r.json();

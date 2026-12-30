@@ -12,5 +12,7 @@ public record AutoSyncDto(
         /** Goes up whenever a run adds or removes a label, so the page knows to reload. */
         long changes,
         int intervalMinutes,
+        String dailyAt,
+        Instant nextCheckAt,
         boolean startsWithWindows
 ) {}
