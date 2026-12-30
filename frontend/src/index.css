@@ -21,3 +21,12 @@ body {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Windows contrast themes drop background colors; keep them where they carry meaning */
+@media (forced-colors: active) {
+  .bg-\[\#1b2a4a\],
+  [role="switch"],
+  [role="progressbar"] {
+    forced-color-adjust: none;
+  }
+}

@@ -9,13 +9,9 @@ interface EmailListProps {
   emails: LabeledEmail[];
   onUntag: (messageId: string) => void;
   onConfirm?: (messageId: string) => void;
-  onClearAll?: () => void;
   onViewAudit?: () => void;
   hasAudit?: boolean;
-  isSyncing: boolean;
-  isUntrained?: boolean;
-  onAddEmails: (maxCandidates?: number) => void;
-  onPickExamples?: () => void;
+  isLoading: boolean;
   labelName: string;
 }
 
@@ -23,13 +19,9 @@ export function EmailList({
   emails,
   onUntag,
   onConfirm,
-  onClearAll,
   onViewAudit,
   hasAudit,
-  isSyncing,
-  isUntrained = false,
-  onAddEmails,
-  onPickExamples,
+  isLoading,
   labelName,
 }: EmailListProps) {
   const [search, setSearch] = useState("");
@@ -56,6 +48,11 @@ export function EmailList({
   useEffect(() => {
     setCurrentPage(1);
   }, [labelName, search, showUnverifiedOnly]);
+
+  useEffect(() => {
+    setSearch("");
+    setShowUnverifiedOnly(false);
+  }, [labelName]);
 
   const totalPages = Math.max(1, Math.ceil(filteredEmails.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -84,98 +81,69 @@ export function EmailList({
     }
   };
 
+  const unconfirmedCount = emails.filter((e) => !e.isExample && !e.isUserCorrected).length;
+
   const handlePageChange = (newPage: number) => {
     setCurrentPage(newPage);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  if (emails.length === 0) {
+    return (
+      <div className="text-center py-10 px-4 border border-gray-300 rounded-md bg-white text-sm text-gray-600">
+        {isLoading ? "Loading emails..." : `No emails here yet. Use Add emails to scan your recent mail.`}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-3">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 min-w-[220px] max-w-md">
-          <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500" />
-          <input
-            type="text"
-            placeholder={`Filter ${emails.length} ${labelName.toLowerCase()} emails...`}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full bg-white border border-gray-300 rounded pl-8 pr-3 py-1.5 text-xs text-gray-900 placeholder-gray-400 focus:outline-none focus:border-[#1b2a4a]"
-          />
-        </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-base font-bold text-gray-900 mr-auto">
+          Labeled emails <span className="font-normal text-gray-500">({emails.length})</span>
+        </h2>
 
-        <div className="flex flex-wrap items-center gap-2">
+        {hasAudit && onViewAudit && (
+          <button onClick={onViewAudit} className="px-2 py-1.5 text-sm text-gray-700 hover:text-gray-900 hover:underline">
+            Last scan
+          </button>
+        )}
+        {(unconfirmedCount > 0 || showUnverifiedOnly) && (
           <button
             onClick={() => setShowUnverifiedOnly((v) => !v)}
-            className={`text-xs px-2.5 py-1 rounded border font-medium ${
+            aria-pressed={showUnverifiedOnly}
+            title="Show only emails you have not checked yet"
+            className={`text-sm px-3 py-1.5 rounded border ${
               showUnverifiedOnly
                 ? "text-white bg-[#1b2a4a] border-[#1b2a4a]"
                 : "text-gray-700 bg-white border-gray-300 hover:bg-gray-50"
             }`}
-            title="Show only unconfirmed matches for quick review"
           >
-            Needs review
+            Unconfirmed ({unconfirmedCount})
           </button>
-
-          <span className="text-xs text-gray-600">
-            {filteredEmails.length > 0 ? `${startIndex + 1}–${endIndex}` : 0} of {filteredEmails.length}
-            {search && ` (from ${emails.length})`}
-          </span>
-
-          {hasAudit && onViewAudit && (
-            <button
-              onClick={onViewAudit}
-              className="text-xs px-2.5 py-1 text-gray-800 bg-white hover:bg-gray-50 border border-gray-300 rounded font-medium"
-              title="View breakdown of the last Add emails run"
-            >
-              Last Run
-            </button>
-          )}
-
-          {emails.length > 0 && onClearAll && (
-            <button
-              onClick={onClearAll}
-              disabled={isSyncing}
-              className="text-xs px-2.5 py-1 text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded font-medium disabled:opacity-40"
-              title="Remove all labeled emails and strip this label in Gmail"
-            >
-              Clear All
-            </button>
-          )}
+        )}
+        <div className="relative w-full sm:w-60">
+          <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+          <input
+            type="text"
+            aria-label={`Search emails in ${labelName}`}
+            placeholder="Search these emails"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full bg-white border border-gray-300 rounded pl-9 pr-3 py-1.5 text-sm text-gray-900 placeholder-gray-500 focus:outline-none focus:border-[#1b2a4a]"
+          />
         </div>
       </div>
 
       {/* Email Stream */}
       {filteredEmails.length === 0 ? (
-        <div className="text-center py-14 px-4 border border-gray-300 rounded-md bg-white">
-          <div className="text-sm font-semibold text-gray-900 mb-1">
-            {search ? "No matching emails found" : `No emails labeled as "${labelName}" yet`}
-          </div>
-          <p className="text-xs text-gray-600 max-w-sm mx-auto mb-4">
-            {search
-              ? "Try adjusting your filter keywords."
-              : "Use Add emails to scan recent Gmail messages and tag matching ones."}
-          </p>
-          {!search && isUntrained && onPickExamples ? (
-            <button
-              onClick={onPickExamples}
-              className="inline-flex items-center px-3.5 py-1.5 text-xs font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded"
-            >
-              Pick Examples (5–10)
-            </button>
-          ) : !search ? (
-            <button
-              onClick={() => onAddEmails(100)}
-              disabled={isSyncing}
-              className="inline-flex items-center px-3.5 py-1.5 text-xs font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded disabled:opacity-50"
-            >
-              {isSyncing ? "Scanning Gmail..." : "Add emails"}
-            </button>
-          ) : null}
+        <div className="text-center py-10 px-4 border border-gray-300 rounded-md bg-white text-sm text-gray-600">
+          {search ? `No emails match "${search}".` : "You have checked every email here."}
         </div>
       ) : (
         <>
-          <div className="grid gap-2">
+          <ul className="bg-white border border-gray-300 rounded-md divide-y divide-gray-200 overflow-hidden">
             {paginatedEmails.map((email) => (
               <EmailCard
                 key={email.id}
@@ -186,7 +154,7 @@ export function EmailList({
                 isConfirming={confirmingId === email.id}
               />
             ))}
-          </div>
+          </ul>
 
           {totalPages > 1 && (
             <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-gray-300 rounded-md px-4 py-3 mt-4">

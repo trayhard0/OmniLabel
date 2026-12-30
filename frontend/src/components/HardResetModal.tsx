@@ -1,10 +1,11 @@
 import React, { useState } from "react";
+import { useEscape } from "../utils/useEscape";
 import { CloseIcon, ResetIcon } from "./Icons";
 
 interface HardResetModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onConfirm: (clearEmails: boolean) => Promise<void>;
+  onConfirm: () => Promise<void>;
   customLabelsCount: number;
 }
 
@@ -14,15 +15,16 @@ export function HardResetModal({
   onConfirm,
   customLabelsCount,
 }: HardResetModalProps) {
-  const [clearEmails, setClearEmails] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEscape(isOpen && !isSubmitting, onClose);
 
   if (!isOpen) return null;
 
   const handleReset = async () => {
     setIsSubmitting(true);
     try {
-      await onConfirm(clearEmails);
+      await onConfirm();
       onClose();
     } finally {
       setIsSubmitting(false);
@@ -30,14 +32,15 @@ export function HardResetModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
       <div className="relative w-full max-w-md bg-white border border-gray-300 rounded-md shadow-lg p-6 text-gray-900">
         <div className="flex items-center justify-between pb-3 border-b border-gray-200">
           <div>
-            <h2 className="text-base font-bold text-gray-900">Hard Reset</h2>
-            <p className="text-xs text-gray-600">Wipes cache, databases &amp; restores 4 defaults</p>
+            <h2 className="text-base font-bold text-gray-900">Reset OmniLabel?</h2>
           </div>
           <button
+            type="button"
+            aria-label="Close"
             onClick={onClose}
             disabled={isSubmitting}
             className="p-1 text-gray-500 hover:text-gray-900 rounded"
@@ -46,48 +49,19 @@ export function HardResetModal({
           </button>
         </div>
 
-        <div className="mt-4 space-y-3 text-xs">
+        <div className="mt-4 space-y-3 text-sm">
           <p className="text-gray-700 leading-relaxed">
-            This performs a full reset across OmniLabel:
+            This deletes every label OmniLabel tracks, here and in Gmail, along with all your examples and answers. You
+            start again with Job Applications, Orders &amp; Tracking, Appointments, and School &amp; Courses.
           </p>
-
-          <ul className="list-disc pl-5 space-y-1 p-3 rounded bg-gray-50 border border-gray-200 text-gray-800">
-            <li>Clears database records and local email cache</li>
-            <li>Resets trained models and feedback history</li>
-            <li>Deletes tracked OmniLabel labels from Gmail</li>
-            <li>Restores the 4 default labels</li>
-          </ul>
-
-          <div className="grid grid-cols-2 gap-2 p-2.5 rounded bg-gray-50 border border-gray-200 text-gray-800 font-medium">
-            <div>Job Applications</div>
-            <div>Orders &amp; Tracking</div>
-            <div>Appointments</div>
-            <div>School &amp; Courses</div>
-          </div>
+          <p className="text-gray-700">Your emails are not deleted. This cannot be undone.</p>
 
           {customLabelsCount > 0 && (
             <div className="p-2.5 rounded bg-red-50 border border-red-200 text-red-800">
-              <span className="font-semibold">{customLabelsCount} custom label{customLabelsCount === 1 ? "" : "s"}</span>{" "}
-              will be deleted from the database and Gmail.
+              <span className="font-semibold">{customLabelsCount} label{customLabelsCount === 1 ? "" : "s"} you created</span>{" "}
+              will be deleted for good.
             </div>
           )}
-
-          <label className="flex items-start gap-2.5 p-3 rounded bg-white border border-gray-300 cursor-pointer hover:bg-gray-50">
-            <input
-              type="checkbox"
-              checked={clearEmails}
-              onChange={(e) => setClearEmails(e.target.checked)}
-              className="mt-0.5 accent-red-700"
-            />
-            <div>
-              <span className="font-semibold text-gray-900 block">
-                Clear all labeled email records &amp; cache
-              </span>
-              <span className="text-gray-600">
-                Deletes tracked labels from Gmail and wipes local cache.
-              </span>
-            </div>
-          </label>
         </div>
 
         <div className="mt-5 pt-4 border-t border-gray-200 flex items-center justify-end gap-2">
@@ -95,7 +69,7 @@ export function HardResetModal({
             type="button"
             onClick={onClose}
             disabled={isSubmitting}
-            className="px-3 py-1.5 text-xs font-medium text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded"
+            className="px-3 py-1.5 text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded"
           >
             Cancel
           </button>
@@ -103,10 +77,10 @@ export function HardResetModal({
             type="button"
             onClick={handleReset}
             disabled={isSubmitting}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-red-700 hover:bg-red-800 rounded disabled:opacity-50"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 text-sm font-medium text-white bg-red-700 hover:bg-red-800 rounded disabled:opacity-50"
           >
             <ResetIcon className={`w-3.5 h-3.5 ${isSubmitting ? "animate-spin" : ""}`} />
-            <span>{isSubmitting ? "Resetting..." : "Hard Reset"}</span>
+            <span>{isSubmitting ? "Resetting..." : "Delete everything and reset"}</span>
           </button>
         </div>
       </div>

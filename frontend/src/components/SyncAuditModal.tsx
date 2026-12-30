@@ -1,7 +1,8 @@
 import React, { useState, useMemo } from "react";
 import type { EmailAuditItem } from "../types";
+import { useEscape } from "../utils/useEscape";
 import { CloseIcon, SearchIcon } from "./Icons";
-import { decodeHtmlEntities } from "../utils/format";
+import { decodeHtmlEntities, senderName } from "../utils/format";
 
 interface SyncAuditModalProps {
   isOpen: boolean;
@@ -46,6 +47,8 @@ export function SyncAuditModal({
     });
   }, [auditItems, filter, search]);
 
+  useEscape(isOpen, onClose);
+
   if (!isOpen) return null;
 
   const total = auditItems.length;
@@ -61,36 +64,34 @@ export function SyncAuditModal({
     if (s === "cached" || s === "already-labeled") {
       return (
         <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-gray-100 text-gray-700 border border-gray-300">
-          cached
+          already labeled
         </span>
       );
     }
     if (s === "ignored") {
       return (
         <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-gray-100 text-gray-600 border border-gray-300">
-          ignored
+          removed by you
         </span>
       );
     }
-    return (
-      <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-slate-100 text-slate-800 border border-slate-300">
-        {s}
-      </span>
-    );
+    return null;
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
       <div className="bg-white border border-gray-300 rounded-md shadow-lg w-full max-w-4xl max-h-[88vh] flex flex-col text-gray-900 overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200 bg-white">
           <div>
-            <h2 className="text-base font-bold text-gray-900">Run Report</h2>
+            <h2 className="text-base font-bold text-gray-900">Scan report</h2>
             <p className="text-xs text-gray-600">
               Label: <span className="text-gray-900 font-semibold">{labelName}</span> · {total} emails processed
             </p>
           </div>
           <button
+            type="button"
+            aria-label="Close"
             onClick={onClose}
             className="p-1.5 text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded"
           >
@@ -101,22 +102,18 @@ export function SyncAuditModal({
         {/* Summary Counts */}
         <div className="px-6 py-4 border-b border-gray-200 bg-gray-50 grid grid-cols-3 gap-3 text-xs">
           <div className="bg-white p-3 rounded border border-gray-300">
-            <span className="text-gray-600 block text-[11px] mb-1">Total Scanned</span>
+            <span className="text-gray-600 block text-[11px] mb-1">Scanned</span>
             <span className="text-lg font-bold font-mono text-gray-900">{total}</span>
           </div>
 
           <div className="bg-white p-3 rounded border border-gray-300">
-            <span className="text-gray-600 block text-[11px] mb-1">Matches Tagged</span>
+            <span className="text-gray-600 block text-[11px] mb-1">In this label</span>
             <span className="text-lg font-bold font-mono text-emerald-800">{matches}</span>
           </div>
 
           <div className="bg-white p-3 rounded border border-gray-300">
-            <span className="text-gray-600 block text-[11px] mb-1">Scored / Cached</span>
-            <div className="flex items-baseline gap-1.5 font-mono text-lg font-bold">
-              <span className="text-[#1b2a4a]">{modelCount}</span>
-              <span className="text-gray-400 font-normal">/</span>
-              <span className="text-gray-700">{cachedCount}</span>
-            </div>
+            <span className="text-gray-600 block text-[11px] mb-1">Seen before</span>
+            <span className="text-lg font-bold font-mono text-gray-700">{cachedCount}</span>
           </div>
         </div>
 
@@ -125,10 +122,10 @@ export function SyncAuditModal({
           <div className="mx-6 my-3 p-3 rounded bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-start justify-between gap-3">
             <div>
               <div className="font-semibold">
-                {queryMatchCount ?? 0} results from search query, {fallbackCount ?? 0} from recent inbox fallback.
+                {queryMatchCount ?? 0} emails came from this label's Gmail search. The other {fallbackCount ?? 0} were your newest emails.
               </div>
               <p className="text-[11px] mt-0.5 leading-relaxed">
-                Consider updating the optional search query to retrieve more targeted candidates.
+                A broader search helps Add emails find more of the right ones.
               </p>
             </div>
             {onEditQuery && (
@@ -136,7 +133,7 @@ export function SyncAuditModal({
                 onClick={onEditQuery}
                 className="px-2.5 py-1 text-xs font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded shrink-0 whitespace-nowrap self-center"
               >
-                Edit Query
+                Edit search
               </button>
             )}
           </div>
@@ -148,9 +145,9 @@ export function SyncAuditModal({
             {(
               [
                 ["all", `All (${total})`],
-                ["matches", `Matches (${matches})`],
-                ["model", `Scored (${modelCount})`],
-                ["cached", `Cached/Ignored (${cachedCount})`],
+                ["matches", `In this label (${matches})`],
+                ["model", `Newly checked (${modelCount})`],
+                ["cached", `Seen before (${cachedCount})`],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -171,7 +168,7 @@ export function SyncAuditModal({
             <SearchIcon className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500" />
             <input
               type="text"
-              placeholder="Filter report items..."
+              placeholder="Search this report"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="w-full bg-white border border-gray-300 rounded pl-8 pr-3 py-1 text-xs text-gray-900 placeholder-gray-400 focus:outline-none focus:border-[#1b2a4a]"
@@ -207,7 +204,7 @@ export function SyncAuditModal({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 mb-0.5">
                         <span className="text-[11px] font-mono text-gray-600 truncate max-w-[240px]">
-                          {decodeHtmlEntities(item.sender)}
+                          {senderName(item.sender)}
                         </span>
                         {item.isMatch && (
                           <span className="text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 rounded">

@@ -11,13 +11,16 @@ import { SyncAuditModal } from "./components/SyncAuditModal";
 import { HardResetModal } from "./components/HardResetModal";
 import { PickExamplesModal } from "./components/PickExamplesModal";
 import { QuickReviewPanel } from "./components/QuickReviewPanel";
-import { TrashIcon, PencilIcon } from "./components/Icons";
+import { LabelNav } from "./components/LabelNav";
+import { LabelCard } from "./components/LabelCard";
 
 export default function App() {
   const [labels, setLabels] = useState<SmartLabel[]>([]);
   const [activeLabelId, setActiveLabelId] = useState<number | null>(null);
   const [emails, setEmails] = useState<LabeledEmail[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isBackendDown, setIsBackendDown] = useState(false);
+  const [emailsLabelId, setEmailsLabelId] = useState<number | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isReconciling, setIsReconciling] = useState(false);
   const [syncProgress, setSyncProgress] = useState<SyncProgressEvent | null>(null);
@@ -44,12 +47,16 @@ export default function App() {
     activeLabelIdRef.current = activeLabelId;
   }, [activeLabelId]);
 
-  const addToast = (text: string, type: "success" | "info" | "error" = "success") => {
+  const addToast = (
+    text: string,
+    type: "success" | "info" | "error" = "success",
+    onUndo?: () => void
+  ) => {
     const id = `${Date.now()}-${Math.random()}`;
-    setToasts((prev) => [...prev, { id, text, type }]);
+    setToasts((prev) => [...prev, { id, text, type, onUndo }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4500);
+    }, onUndo ? 8000 : 4500);
   };
 
   const dismissToast = (id: string) => {
@@ -61,12 +68,13 @@ export default function App() {
     try {
       const data = await api.fetchLabels();
       setLabels(data);
+      setIsBackendDown(false);
       if (data.length > 0 && activeLabelId === null) {
         setActiveLabelId(data[0].id);
       }
     } catch (err: any) {
       console.error("Failed to load labels:", err);
-      addToast("Failed to connect to backend", "error");
+      setIsBackendDown(true);
     } finally {
       setIsLoading(false);
     }
@@ -80,15 +88,19 @@ export default function App() {
   const loadEmails = useCallback(async (labelId: number) => {
     try {
       const data = await api.fetchLabelEmails(labelId);
+      if (activeLabelIdRef.current !== labelId) return; // the user moved on to another label
       setEmails(data);
+      setEmailsLabelId(labelId);
     } catch (err: any) {
       console.error("Failed to load emails for label:", err);
+      addToast("Could not load this label's emails.", "error");
     }
   }, []);
 
   useEffect(() => {
     if (activeLabelId !== null) {
       setEmails([]);
+      setEmailsLabelId(null);
       loadEmails(activeLabelId);
     }
   }, [activeLabelId, loadEmails]);
@@ -134,7 +146,7 @@ export default function App() {
       (event) => {
         setSyncProgress(event);
 
-        if (event.type === "progress" && event.currentSubject) {
+        if (event.type === "progress" && event.currentSubject && event.source !== "network") {
           currentAuditRef.current.push({
             id: `audit-${event.evaluated}-${Date.now()}`,
             sender: event.currentSender || "Unknown",
@@ -162,10 +174,8 @@ export default function App() {
           if (event.audit && event.audit.length > 0) {
             serverAuditReceived = true;
             setAuditReport(event.audit);
-            setIsAuditModalOpen(true);
           } else if (currentAuditRef.current.length > 0) {
             setAuditReport([...currentAuditRef.current]);
-            setIsAuditModalOpen(true);
           }
         }
 
@@ -205,7 +215,6 @@ export default function App() {
         }
         setIsSyncing(false);
         setSyncingLabelId(null);
-        setTimeout(() => setSyncProgress(null), 3000);
         if (activeLabelIdRef.current === currentSyncId) {
           loadEmails(currentSyncId);
         }
@@ -217,14 +226,11 @@ export default function App() {
         });
         setReviewRefreshKey((k) => k + 1);
         if (failedCount > 0) {
-          addToast(`${failedCount} email${failedCount === 1 ? "" : "s"} could not be checked for "${currentSyncLabelName}". Make sure the ML service is running, then try again.`, "error");
-        } else {
-          addToast(`Finished adding emails for "${currentSyncLabelName}".`, "success");
+          addToast(`${failedCount} email${failedCount === 1 ? "" : "s"} could not be checked for "${currentSyncLabelName}". Check that OmniLabel is fully started, then try again.`, "error");
         }
         if (!serverAuditReceived && currentAuditRef.current.length > 0) {
           setAuditLabelName(currentSyncLabelName);
           setAuditReport([...currentAuditRef.current]);
-          setIsAuditModalOpen(true);
         }
       },
       maxCandidates
@@ -258,7 +264,7 @@ export default function App() {
     try {
       await api.confirmEmail(activeLabelId, messageId);
       await loadLabels();
-      addToast("Confirmed match and updated label model", "success");
+      addToast("Confirmed. OmniLabel learned from it.", "success");
     } catch (err: any) {
       console.error("Confirm error:", err);
       addToast("Failed to confirm email", "error");
@@ -269,15 +275,28 @@ export default function App() {
   // Untag an email
   const handleUntag = async (messageId: string) => {
     if (!activeLabelId) return;
+    const labelId = activeLabelId;
     setEmails((prev) => prev.filter((e) => e.id !== messageId));
     try {
       await api.untagEmail(activeLabelId, messageId);
       await loadLabels();
-      addToast("Label removed from Gmail & negative feedback logged", "info");
+      addToast("Removed here and in Gmail. OmniLabel learned from it.", "info", () => handleUndoUntag(labelId, messageId));
     } catch (err: any) {
       console.error("Untag error:", err);
       addToast("Failed to untag email", "error");
       if (activeLabelId) loadEmails(activeLabelId);
+    }
+  };
+
+  // Undo a removal: answering "yes" puts the label back and forgets the rejection
+  const handleUndoUntag = async (labelId: number, messageId: string) => {
+    try {
+      await api.answerReviewItem(labelId, messageId, "yes");
+      await loadLabels();
+      if (activeLabelIdRef.current === labelId) await loadEmails(labelId);
+    } catch (err: any) {
+      console.error("Undo error:", err);
+      addToast("Could not put the email back.", "error");
     }
   };
 
@@ -289,13 +308,16 @@ export default function App() {
       const res = await api.reconcileLabel(activeLabelId);
       await loadLabels();
       await loadEmails(activeLabelId);
+      const unread = res.notChecked > 0 ? ` ${res.notChecked} could not be checked.` : "";
       addToast(
-        `Synced with Gmail: ${res.gmailTotal} in Gmail, ${res.dbTotal} in app (+${res.addedFromGmail} added, -${res.removedFromDb} removed, ${res.unlabelsDetected} unlabels, ${res.deletedIgnored} deleted ignored${res.notChecked > 0 ? `, ${res.notChecked} could not be checked` : ""}).`,
+        res.addedFromGmail === 0 && res.removedFromDb === 0
+          ? `Nothing new to import from Gmail.${unread}`
+          : `Imported from Gmail: ${res.addedFromGmail} added, ${res.removedFromDb} removed.${unread}`,
         "info"
       );
     } catch (err: any) {
       console.error("Sync Gmail error:", err);
-      addToast("Failed to sync with Gmail: " + err.message, "error");
+      addToast("Could not import from Gmail: " + err.message, "error");
     } finally {
       setIsReconciling(false);
     }
@@ -307,7 +329,7 @@ export default function App() {
     const count = emails.length;
     if (count === 0) return;
     const confirmed = window.confirm(
-      `Clear all ${count} emails labeled as "${activeLabel.name}"?\n\nThis will remove the "${activeLabel.gmailLabelName}" label from them in Gmail and reset testing data & ML model.`
+      `Remove all ${count} emails from "${activeLabel.name}"?\n\nThe label is also taken off them in Gmail, and the examples it learned from are lost. The emails themselves are not deleted.`
     );
     if (!confirmed) return;
 
@@ -315,7 +337,7 @@ export default function App() {
       await api.clearLabel(activeLabelId);
       setEmails([]);
       await loadLabels();
-      addToast(`Cleared all ${count} emails & removed "${activeLabel.gmailLabelName}" in Gmail`, "info");
+      addToast(`Removed all emails from "${activeLabel.name}".`, "info");
     } catch (err: any) {
       console.error("Clear error:", err);
       addToast("Failed to clear emails: " + err.message, "error");
@@ -329,9 +351,9 @@ export default function App() {
     setActiveLabelId(created.id);
     if (!created.usesTrainedModel) {
       setPickExamplesLabel(created);
-      addToast(`Label "${created.name}" created — pick 5–10 examples to train it.`, "info");
+      addToast(`Created "${created.name}". Now pick 5–10 examples.`, "info");
     } else {
-      addToast(`Label "${created.name}" created and trained with ${created.exampleCount} examples.`, "success");
+      addToast(`Created "${created.name}" with ${created.exampleCount} examples. Next, add emails.`, "success");
     }
   };
 
@@ -348,20 +370,14 @@ export default function App() {
       return next;
     });
     setReviewRefreshKey((k) => k + 1);
-    addToast(`Trained "${updated.name}" (v${updated.modelVersion}) with ${updated.positiveCount} examples.`, "success");
+    addToast(`"${updated.name}" has now learned from ${updated.positiveCount} examples.`, "success");
   };
 
-  const handleReviewAnswered = async (updated: SmartLabel, decision: "yes" | "no") => {
+  const handleReviewAnswered = async (updated: SmartLabel) => {
     setLabels((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
     if (activeLabelIdRef.current === updated.id) {
       await loadEmails(updated.id);
     }
-    addToast(
-      decision === "yes"
-        ? `Added to "${updated.name}" and updated model.`
-        : `Excluded from "${updated.name}" and updated model.`,
-      decision === "yes" ? "success" : "info"
-    );
   };
 
   // Update existing label definition, prompt, or search query
@@ -370,7 +386,7 @@ export default function App() {
     try {
       const updated = await api.updateLabel(activeLabelId, req);
       setLabels((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
-      addToast(`Category "${updated.name}" updated`, "success");
+      addToast(`Saved "${updated.name}".`, "success");
       if (syncMax) {
         setTimeout(() => {
           handleAddEmails(syncMax);
@@ -387,13 +403,13 @@ export default function App() {
   // Remove tracking for a smart label
   const handleDeleteLabel = async (label: SmartLabel) => {
     const confirmed = window.confirm(
-      `Stop tracking "${label.name}"?\n\nThis will permanently delete this category and remove the "${label.gmailLabelName}" label from Gmail.`
+      `Delete "${label.name}"?\n\nThis deletes the label here and in Gmail, along with everything it learned. The emails themselves are not deleted.`
     );
     if (!confirmed) return;
 
     try {
       await api.deleteLabel(label.id);
-      addToast(`Stopped tracking "${label.name}" and removed Gmail label`, "info");
+      addToast(`Deleted "${label.name}".`, "info");
       const remaining = labels.filter((l) => l.id !== label.id);
       setLabels(remaining);
       if (activeLabelId === label.id) {
@@ -407,21 +423,21 @@ export default function App() {
   };
 
   // Hard reset tracking back to the original 4 presets
-  const handleHardReset = async (clearEmails: boolean) => {
+  const handleHardReset = async () => {
     try {
-      const restored = await api.hardReset(clearEmails);
+      const restored = await api.hardReset(true);
       setLabels(restored);
       if (restored.length > 0) {
         setActiveLabelId(restored[0].id);
         await loadEmails(restored[0].id);
       }
       addToast(
-        "Hard reset complete: wiped cache, databases, and ML models. Restored 4 presets.",
+        "OmniLabel was reset to its 4 starting labels.",
         "success"
       );
     } catch (err: any) {
       console.error("Hard reset failed:", err);
-      addToast("Hard reset failed: " + err.message, "error");
+      addToast("Reset failed: " + err.message, "error");
     }
   };
 
@@ -433,179 +449,112 @@ export default function App() {
     );
   }
 
+  if (isBackendDown && labels.length === 0) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <div className="bg-white border border-gray-300 rounded-md p-6 max-w-sm text-center">
+          <h1 className="text-base font-bold text-gray-900">Can't reach OmniLabel</h1>
+          <p className="text-sm text-gray-600 mt-1">
+            Its background service is not responding. If you just started it, give it a few seconds.
+          </p>
+          <button
+            onClick={loadLabels}
+            className="mt-4 px-4 py-2 text-sm font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded"
+          >
+            Try again
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const defaultSlugs = new Set(["jobs", "orders", "appointments", "school"]);
   const customLabelsCount = labels.filter((l) => !defaultSlugs.has(l.slug)).length;
 
   return (
     <div className="min-h-screen bg-[#f3f4f6] text-gray-900">
       <Header
-        labels={labels}
-        activeLabelId={activeLabelId}
-        onSelectLabel={setActiveLabelId}
-        onOpenCreateModal={() => setIsCreateModalOpen(true)}
         onOpenHardResetModal={() => setIsHardResetModalOpen(true)}
-        onDeleteLabel={handleDeleteLabel}
-        onAddEmails={handleAddEmails}
         onAutoSyncChange={handleAutoSyncChange}
         isSyncing={isSyncing}
       />
 
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-6">
-        {activeLabel ? (
-          <div className="space-y-4">
-            {/* Label Summary Card */}
-            <div className="bg-white border border-gray-300 rounded-md p-5">
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 mb-1">
-                    <h1 className="text-lg font-bold text-gray-900">
-                      {activeLabel.name}
-                    </h1>
-                    <button
-                      onClick={() => setIsEditModalOpen(true)}
-                      title={`Edit "${activeLabel.name}"`}
-                      className="p-1 text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded"
-                    >
-                      <PencilIcon className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 md:py-6 flex flex-col md:flex-row gap-4 md:gap-6">
+        <LabelNav
+          labels={labels}
+          activeLabelId={activeLabelId}
+          onSelect={setActiveLabelId}
+          onCreate={() => setIsCreateModalOpen(true)}
+        />
 
-                  <p className="text-xs text-gray-600 max-w-2xl leading-relaxed">
-                    {activeLabel.prompt}
-                  </p>
+        <main className="flex-1 min-w-0">
+          {activeLabel ? (
+            <div className="space-y-4">
+              <LabelCard
+                label={activeLabel}
+                isSyncing={isSyncing}
+                isReconciling={isReconciling}
+                onAddEmails={handleAddEmails}
+                onPickExamples={() => setPickExamplesLabel(activeLabel)}
+                onEdit={() => setIsEditModalOpen(true)}
+                onImportFromGmail={handleSyncGmail}
+                onClearAll={handleClearAll}
+                onDelete={() => handleDeleteLabel(activeLabel)}
+              />
 
-                  {/* Training Progress */}
-                  <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-gray-600">
-                    <span className="font-mono text-gray-800">
-                      {activeLabel.positiveCount} / {activeLabel.cliffTarget} confirmed examples
-                    </span>
-                    <div className="w-32 h-2 bg-gray-200 border border-gray-300 rounded-sm overflow-hidden">
-                      <div
-                        className="h-full bg-[#1b2a4a]"
-                        style={{
-                          width: `${Math.min(100, Math.round((activeLabel.positiveCount / Math.max(1, activeLabel.cliffTarget)) * 100))}%`,
-                        }}
-                      />
-                    </div>
-                    <span className="text-gray-500">
-                      {activeLabel.usesTrainedModel
-                        ? `model v${activeLabel.modelVersion} · ${activeLabel.unlabelCount} unlabels`
-                        : "untrained — pick examples first"}
-                    </span>
-                  </div>
-
-                  {activeLabel.gmailQuery && (
-                    <div className="mt-2.5">
-                      <span
-                        className="inline-block truncate max-w-full font-mono text-[11px] text-gray-700 bg-gray-100 px-2 py-0.5 rounded border border-gray-300"
-                        title={activeLabel.gmailQuery}
-                      >
-                        {activeLabel.gmailQuery}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Action Buttons */}
-                <div className="shrink-0 flex flex-wrap items-center gap-2">
-                  {activeLabel.usesTrainedModel && hiddenReviewIds.has(activeLabel.id) && (
-                    <button
-                      onClick={() => {
-                        setHiddenReviewIds((prev) => {
-                          const next = new Set(prev);
-                          next.delete(activeLabel.id);
-                          return next;
-                        });
-                        setReviewRefreshKey((k) => k + 1);
-                      }}
-                      disabled={isSyncing}
-                      className="px-3 py-1.5 text-xs font-medium text-gray-800 bg-white hover:bg-gray-50 border border-gray-300 rounded disabled:opacity-50"
-                    >
-                      Quick Check
-                    </button>
-                  )}
+              {activeLabel.usesTrainedModel &&
+                (hiddenReviewIds.has(activeLabel.id) ? (
                   <button
-                    onClick={() => setPickExamplesLabel(activeLabel)}
-                    disabled={isSyncing}
-                    className="px-3 py-1.5 text-xs font-medium text-gray-800 bg-white hover:bg-gray-50 border border-gray-300 rounded disabled:opacity-50"
+                    type="button"
+                    onClick={() =>
+                      setHiddenReviewIds((prev) => {
+                        const next = new Set(prev);
+                        next.delete(activeLabel.id);
+                        return next;
+                      })
+                    }
+                    className="text-sm text-gray-600 hover:text-gray-900 hover:underline"
                   >
-                    Pick Examples
+                    Show quick review
                   </button>
-                  <button
-                    onClick={handleSyncGmail}
-                    disabled={isSyncing || isReconciling}
-                    title={`Sync "${activeLabel.name}" with Gmail as source of truth`}
-                    className="px-3 py-1.5 text-xs font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded disabled:opacity-50"
-                  >
-                    {isReconciling ? "Syncing..." : "Sync Gmail"}
-                  </button>
-                  <button
-                    onClick={() => handleDeleteLabel(activeLabel)}
-                    disabled={isSyncing}
-                    title={`Stop tracking "${activeLabel.name}" and remove this label`}
-                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded disabled:opacity-50"
-                  >
-                    <TrashIcon className="w-3.5 h-3.5" />
-                    <span>Stop Tracking</span>
-                  </button>
-                </div>
-              </div>
+                ) : (
+                  <QuickReviewPanel
+                    key={activeLabel.id}
+                    label={activeLabel}
+                    refreshKey={reviewRefreshKey}
+                    onHide={() => setHiddenReviewIds((prev) => new Set(prev).add(activeLabel.id))}
+                    onAnswered={handleReviewAnswered}
+                  />
+                ))}
 
-              {!activeLabel.usesTrainedModel && (
-                <div className="mt-4 p-3 rounded bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-xs text-amber-900">
-                    <span className="font-semibold">Not trained yet.</span>{" "}
-                    <span>
-                      Pick 5–10 example emails so OmniLabel does not fall back to noisy zero-shot tagging.
-                    </span>
-                  </div>
-                  <button
-                    onClick={() => setPickExamplesLabel(activeLabel)}
-                    className="px-3 py-1.5 text-xs font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded shrink-0"
-                  >
-                    Pick Examples
-                  </button>
-                </div>
+              {(activeLabel.usesTrainedModel || emails.length > 0) && (
+                <EmailList
+                  emails={emails}
+                  isLoading={emailsLabelId !== activeLabel.id}
+                  onUntag={handleUntag}
+                  onConfirm={handleConfirm}
+                  onViewAudit={() => setIsAuditModalOpen(true)}
+                  hasAudit={!!(auditReport && auditReport.length > 0)}
+                  labelName={activeLabel.name}
+                />
               )}
             </div>
-
-            {/* Optional, dismissible Yes/No quick review panel */}
-            {activeLabel.usesTrainedModel && !hiddenReviewIds.has(activeLabel.id) && (
-              <QuickReviewPanel
-                label={activeLabel}
-                refreshKey={reviewRefreshKey}
-                onHide={() =>
-                  setHiddenReviewIds((prev) => {
-                    const next = new Set(prev);
-                    next.add(activeLabel.id);
-                    return next;
-                  })
-                }
-                onAnswered={handleReviewAnswered}
-              />
-            )}
-
-            {/* Email Stream */}
-            <EmailList
-              emails={emails}
-              onUntag={handleUntag}
-              onConfirm={handleConfirm}
-              onClearAll={handleClearAll}
-              onViewAudit={() => setIsAuditModalOpen(true)}
-              hasAudit={!!(auditReport && auditReport.length > 0)}
-              isSyncing={isSyncing}
-              isUntrained={!activeLabel.usesTrainedModel}
-              onAddEmails={handleAddEmails}
-              onPickExamples={() => setPickExamplesLabel(activeLabel)}
-              labelName={activeLabel.name}
-            />
-          </div>
-        ) : (
-          <div className="bg-white border border-gray-300 rounded-md text-center py-16 text-gray-600 text-sm">
-            No labels configured. Click &ldquo;New&rdquo; in the top bar to create one.
-          </div>
-        )}
-      </main>
+          ) : (
+            <div className="bg-white border border-gray-300 rounded-md text-center py-16 px-4">
+              <h1 className="text-base font-bold text-gray-900">Create your first label</h1>
+              <p className="text-sm text-gray-600 mt-1">
+                Show OmniLabel a few example emails and it finds the rest.
+              </p>
+              <button
+                onClick={() => setIsCreateModalOpen(true)}
+                className="mt-4 px-4 py-2 text-sm font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded"
+              >
+                New label
+              </button>
+            </div>
+          )}
+        </main>
+      </div>
 
       <CreateLabelModal
         isOpen={isCreateModalOpen}
@@ -655,11 +604,16 @@ export default function App() {
       )}
 
       {/* Floating Bottom-Right Notifications & Progress Drawer */}
-      <div className="fixed bottom-5 right-5 z-50 flex flex-col items-end gap-2.5 pointer-events-none">
+      <div className="fixed bottom-4 right-4 left-4 sm:left-auto z-50 flex flex-col items-end gap-2.5 pointer-events-none">
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
         <SyncProgressDrawer
           progress={syncProgress}
           onStop={handleStopSync}
+          onClose={() => setSyncProgress(null)}
+          onViewReport={() => {
+            setSyncProgress(null);
+            setIsAuditModalOpen(true);
+          }}
           labelName={syncingLabelName || activeLabel?.name || "Gmail"}
         />
       </div>

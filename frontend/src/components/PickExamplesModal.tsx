@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import type { SmartLabel } from "../types";
+import { useEscape } from "../utils/useEscape";
 import { CloseIcon } from "./Icons";
 import { GmailEmailPicker } from "./GmailEmailPicker";
 
@@ -14,6 +15,8 @@ export function PickExamplesModal({ isOpen, label, onClose, onSave }: PickExampl
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEscape(isOpen && !isSaving, onClose);
 
   useEffect(() => {
     if (!isOpen || !label) return;
@@ -51,19 +54,21 @@ export function PickExamplesModal({ isOpen, label, onClose, onSave }: PickExampl
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
       <div className="relative w-full max-w-2xl max-h-[88vh] flex flex-col bg-white border border-gray-300 rounded-md shadow-lg p-6 text-gray-900">
         <div className="flex items-start justify-between pb-3 border-b border-gray-200">
           <div>
             <h2 className="text-base font-bold text-gray-900">
-              Pick Examples for &ldquo;{label.name}&rdquo;
+              Pick examples for &ldquo;{label.name}&rdquo;
             </h2>
-            <p className="text-xs text-gray-600 mt-0.5">
-              Choose 5–10 emails that belong in this label. Currently saved:{" "}
-              <span className="font-mono font-semibold text-gray-900">{label.positiveCount}</span>.
+            <p className="text-sm text-gray-600 mt-0.5">
+              Tick 5–10 emails that belong here, as varied as you can.
+              {label.positiveCount > 0 && ` It already has ${label.positiveCount}.`}
             </p>
           </div>
           <button
+            type="button"
+            aria-label="Close"
             onClick={onClose}
             className="p-1 text-gray-500 hover:text-gray-900 rounded"
           >
@@ -72,7 +77,7 @@ export function PickExamplesModal({ isOpen, label, onClose, onSave }: PickExampl
         </div>
 
         {error && (
-          <div className="mt-3 p-2.5 text-xs text-red-800 bg-red-50 border border-red-200 rounded">
+          <div className="mt-3 p-2.5 text-sm text-red-800 bg-red-50 border border-red-200 rounded">
             {error}
           </div>
         )}
@@ -83,29 +88,29 @@ export function PickExamplesModal({ isOpen, label, onClose, onSave }: PickExampl
             selectedIds={selectedIds}
             onToggle={toggle}
             maxResults={50}
+            initialQuery={label.gmailQuery || ""}
             listMaxHeightClass="max-h-96"
           />
 
-          <div className="pt-4 flex items-center justify-between gap-2 border-t border-gray-200 mt-4">
-            <span className="text-xs text-gray-600 font-mono">
-              {selectedIds.size} / 10 recommended selected
-            </span>
+          <div className="pt-4 flex items-center justify-end gap-2 border-t border-gray-200 mt-4">
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3 py-1.5 text-xs font-medium text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded"
+                className="px-3 py-1.5 text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={isSaving || selectedIds.size === 0}
-                className="px-4 py-1.5 text-xs font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded disabled:opacity-50"
+                className="px-4 py-1.5 text-sm font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded disabled:opacity-50"
               >
                 {isSaving
-                  ? "Training..."
-                  : `Train with ${selectedIds.size} Example${selectedIds.size === 1 ? "" : "s"}`}
+                  ? "Learning..."
+                  : selectedIds.size === 0
+                    ? "Use as examples"
+                    : `Use ${selectedIds.size} example${selectedIds.size === 1 ? "" : "s"}`}
               </button>
             </div>
           </div>

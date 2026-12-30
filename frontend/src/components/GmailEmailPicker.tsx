@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import type { CachedEmail } from "../types";
 import { fetchPickerEmails } from "../api/client";
-import { SearchIcon, RefreshIcon, CloseIcon } from "./Icons";
-import { decodeHtmlEntities, formatEmailDate } from "../utils/format";
+import { SearchIcon, CloseIcon } from "./Icons";
+import { decodeHtmlEntities, formatShortDate, senderName } from "../utils/format";
 
 interface GmailEmailPickerProps {
   isActive: boolean;
@@ -107,7 +107,7 @@ export function GmailEmailPicker({
           <SearchIcon className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500" />
           <input
             type="text"
-            placeholder="Search Gmail (e.g. job applications, from:linkedin, subject:interview)"
+            placeholder="Search your Gmail"
             value={queryInput}
             onChange={(e) => handleInputChange(e.target.value)}
             onKeyDown={(e) => {
@@ -116,7 +116,7 @@ export function GmailEmailPicker({
                 handleSearchSubmit();
               }
             }}
-            className="w-full bg-white border border-gray-300 rounded pl-8 pr-7 py-1.5 text-xs text-gray-900 placeholder-gray-400 focus:outline-none focus:border-[#1b2a4a]"
+            className="w-full bg-white border border-gray-300 rounded pl-8 pr-7 py-1.5 text-sm text-gray-900 placeholder-gray-500 focus:outline-none focus:border-[#1b2a4a]"
           />
           {queryInput && (
             <button
@@ -137,44 +137,27 @@ export function GmailEmailPicker({
         >
           Search
         </button>
-        <button
-          type="button"
-          onClick={() => loadEmails(queryInput)}
-          disabled={isLoading}
-          title="Refresh live from Gmail"
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded disabled:opacity-50 shrink-0"
-        >
-          <RefreshIcon className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
-          <span className="hidden sm:inline">Refresh</span>
-        </button>
       </div>
 
       {/* Source Status Line */}
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-xs">
         <div className="flex items-center gap-2 min-w-0">
           {isLoading ? (
-            <span className="text-gray-600">Loading live from Gmail...</span>
+            <span className="text-gray-600">Searching Gmail...</span>
           ) : source === "gmail-live" ? (
-            <span className="inline-flex items-center gap-1.5 text-gray-700">
-              <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium">
-                Live Gmail
-              </span>
-              <span>
-                {appliedQuery
-                  ? `${emails.length} match${emails.length === 1 ? "" : "es"} for "${appliedQuery}" · newest first`
-                  : `${emails.length} recent email${emails.length === 1 ? "" : "s"} · newest first`}
-              </span>
+            <span className="text-gray-600">
+              {appliedQuery ? `${emails.length} found, newest first` : `Your ${emails.length} newest emails`}
             </span>
           ) : source === "cache-fallback" ? (
             <span className="inline-flex items-center gap-1.5 text-amber-900">
               <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300 font-medium">
-                Cache fallback
+                Gmail not reached
               </span>
-              <span>{emails.length} cached result{emails.length === 1 ? "" : "s"} · newest first</span>
+              <span>Showing {emails.length} email{emails.length === 1 ? "" : "s"} saved earlier</span>
             </span>
           ) : null}
         </div>
-        <span className="font-mono text-gray-700 shrink-0">{selectedIds.size} selected</span>
+        <span className="font-semibold text-gray-900 shrink-0">{selectedIds.size} selected (5–10 is best)</span>
       </div>
 
       {warning && (
@@ -193,25 +176,23 @@ export function GmailEmailPicker({
       <div className={`border border-gray-300 rounded bg-white overflow-y-auto divide-y divide-gray-200 ${listMaxHeightClass}`}>
         {isLoading && emails.length === 0 ? (
           <div className="px-4 py-8 text-center text-xs text-gray-500">
-            Fetching recent emails from Gmail...
+            Loading your emails...
           </div>
         ) : emails.length === 0 ? (
           <div className="px-4 py-8 text-center text-xs text-gray-500">
             {appliedQuery
-              ? `No Gmail messages found for "${appliedQuery}". Try another query.`
-              : "No Gmail messages returned. Click Refresh to try again."}
+              ? "No emails found. Try other words, or clear the search to see your newest emails."
+              : "No emails found."}
           </div>
         ) : (
           emails.map((e) => {
             const checked = selectedIds.has(e.id);
-            const sender = decodeHtmlEntities(
-              (e.sender || "").replace(/<.*?>/, "").trim() || e.sender || "Unknown"
-            );
-            const dateStr = formatEmailDate(e.emailDate);
+            const sender = senderName(e.sender);
+            const dateStr = formatShortDate(e.emailDate);
             return (
               <label
                 key={e.id}
-                className={`flex items-start gap-2.5 px-3 py-2 cursor-pointer text-xs ${
+                className={`flex items-start gap-2.5 px-3 py-2 cursor-pointer text-sm ${
                   checked ? "bg-slate-100" : "hover:bg-gray-50"
                 }`}
               >
@@ -224,7 +205,7 @@ export function GmailEmailPicker({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-3">
                     <span className="font-semibold text-gray-900 truncate">{sender}</span>
-                    <span className="text-[11px] text-gray-500 font-mono whitespace-nowrap shrink-0">
+                    <span className="text-xs text-gray-500 whitespace-nowrap shrink-0">
                       {dateStr}
                     </span>
                   </div>
@@ -232,7 +213,7 @@ export function GmailEmailPicker({
                     {decodeHtmlEntities(e.subject || "(No subject)")}
                   </div>
                   {e.snippet && (
-                    <div className="text-[11px] text-gray-500 truncate mt-0.5">
+                    <div className="text-xs text-gray-500 truncate mt-0.5">
                       {decodeHtmlEntities(e.snippet)}
                     </div>
                   )}

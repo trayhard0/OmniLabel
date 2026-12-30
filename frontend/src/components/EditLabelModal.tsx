@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import type { SmartLabel, UpdateLabelRequest } from "../types";
+import { useEscape } from "../utils/useEscape";
 import { CloseIcon } from "./Icons";
 
 interface EditLabelModalProps {
@@ -17,6 +18,8 @@ export function EditLabelModal({ isOpen, onClose, label, onSave, existingNames }
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEscape(isOpen && !isSubmitting, onClose);
+
   useEffect(() => {
     if (label) {
       setName(label.name);
@@ -28,9 +31,7 @@ export function EditLabelModal({ isOpen, onClose, label, onSave, existingNames }
 
   if (!isOpen) return null;
 
-  const promptChanged = prompt.trim() !== (label.prompt || "").trim();
   const queryChanged = gmailQuery.trim() !== (label.gmailQuery || "").trim();
-  const needsRetrain = promptChanged || queryChanged;
 
   const handleAction = async (syncMax?: number) => {
     const trimmed = name.trim();
@@ -54,7 +55,6 @@ export function EditLabelModal({ isOpen, onClose, label, onSave, existingNames }
           name: trimmed,
           prompt: prompt.trim() || trimmed,
           gmailQuery: gmailQuery.trim(),
-          resetModel: needsRetrain,
         },
         syncMax
       );
@@ -67,16 +67,15 @@ export function EditLabelModal({ isOpen, onClose, label, onSave, existingNames }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
       <div className="relative w-full max-w-lg bg-white border border-gray-300 rounded-md shadow-lg p-6 text-gray-900">
         <div className="flex items-center justify-between pb-3 border-b border-gray-200">
           <div>
-            <h2 className="text-base font-bold text-gray-900">Edit Label</h2>
-            <p className="text-xs text-gray-600">
-              Update label name, description, or Gmail search query
-            </p>
+            <h2 className="text-base font-bold text-gray-900">Edit label</h2>
           </div>
           <button
+            type="button"
+            aria-label="Close"
             onClick={onClose}
             disabled={isSubmitting}
             className="p-1 text-gray-500 hover:text-gray-900 rounded"
@@ -86,7 +85,7 @@ export function EditLabelModal({ isOpen, onClose, label, onSave, existingNames }
         </div>
 
         {error && (
-          <div className="mt-3 p-2.5 text-xs text-red-800 bg-red-50 border border-red-200 rounded">
+          <div className="mt-3 p-2.5 text-sm text-red-800 bg-red-50 border border-red-200 rounded">
             {error}
           </div>
         )}
@@ -96,96 +95,78 @@ export function EditLabelModal({ isOpen, onClose, label, onSave, existingNames }
             e.preventDefault();
             handleAction();
           }}
-          className="mt-4 space-y-4 text-xs"
+          className="mt-4 space-y-4 text-sm"
         >
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Label Name
+            <label className="block text-sm font-semibold text-gray-700 mb-1">
+              Name
             </label>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full bg-white border border-gray-300 rounded px-3 py-1.5 text-xs text-gray-900 focus:outline-none focus:border-[#1b2a4a]"
+              className="w-full bg-white border border-gray-300 rounded px-3 py-1.5 text-sm text-gray-900 focus:outline-none focus:border-[#1b2a4a]"
               placeholder="e.g. Job Applications, Receipts..."
               required
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Description
+            <label className="block text-sm font-semibold text-gray-700 mb-1">
+              Description <span className="font-normal text-gray-500">(a note for yourself)</span>
             </label>
             <textarea
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               rows={3}
-              className="w-full bg-white border border-gray-300 rounded px-3 py-1.5 text-xs text-gray-900 focus:outline-none focus:border-[#1b2a4a] resize-none leading-relaxed"
-              placeholder="Short description of what belongs in this label..."
-              required
+              className="w-full bg-white border border-gray-300 rounded px-3 py-1.5 text-sm text-gray-900 focus:outline-none focus:border-[#1b2a4a] resize-none leading-relaxed"
+              placeholder="What belongs in this label?"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Optional Gmail Search Query
+            <label className="block text-sm font-semibold text-gray-700 mb-1">
+              Gmail search <span className="font-normal text-gray-500">(optional)</span>
             </label>
             <input
               type="text"
               value={gmailQuery}
               onChange={(e) => setGmailQuery(e.target.value)}
-              className="w-full bg-white border border-gray-300 rounded px-3 py-1.5 text-xs font-mono text-gray-900 focus:outline-none focus:border-[#1b2a4a]"
+              className="w-full bg-white border border-gray-300 rounded px-3 py-1.5 text-sm text-gray-900 focus:outline-none focus:border-[#1b2a4a]"
               placeholder="e.g. subject:(doctor OR dentist OR appointment)"
             />
-            <p className="text-[11px] text-gray-500 mt-1">
-              Pre-filters candidate emails during Add emails.
+            <p className="text-xs text-gray-500 mt-1">
+              Add emails looks at these results first.
             </p>
           </div>
-
-          {needsRetrain && (
-            <div className="p-3 rounded bg-amber-50 border border-amber-300 text-amber-900 text-xs">
-              <span className="font-semibold block">Criteria changed</span>
-              <span className="text-[11px] block mt-0.5">
-                You can save now, or save and immediately run Add emails with the updated query.
-              </span>
-            </div>
-          )}
 
           <div className="pt-4 border-t border-gray-200 flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={onClose}
               disabled={isSubmitting}
-              className="px-3 py-1.5 text-xs font-medium text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded"
+              className="px-3 py-1.5 text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded"
             >
               Cancel
             </button>
 
-            {needsRetrain ? (
+            {queryChanged ? (
               <>
                 <button
                   type="button"
                   onClick={() => handleAction(undefined)}
                   disabled={isSubmitting}
-                  className="px-3 py-1.5 text-xs font-medium text-gray-800 bg-white hover:bg-gray-50 border border-gray-300 rounded disabled:opacity-50"
+                  className="px-3 py-1.5 text-sm font-medium text-gray-800 bg-white hover:bg-gray-50 border border-gray-300 rounded disabled:opacity-50"
                 >
-                  Save Only
+                  Save
                 </button>
                 <button
                   type="button"
                   onClick={() => handleAction(100)}
                   disabled={isSubmitting}
-                  className="px-3 py-1.5 text-xs font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded disabled:opacity-50"
+                  className="px-3 py-1.5 text-sm font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded disabled:opacity-50"
                 >
-                  Save &amp; Add 100
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAction(500)}
-                  disabled={isSubmitting}
-                  className="px-3 py-1.5 text-xs font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded disabled:opacity-50"
-                >
-                  Save &amp; Add 500
+                  Save and add emails
                 </button>
               </>
             ) : (
@@ -193,9 +174,9 @@ export function EditLabelModal({ isOpen, onClose, label, onSave, existingNames }
                 type="button"
                 onClick={() => handleAction(undefined)}
                 disabled={isSubmitting}
-                className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded disabled:opacity-50"
+                className="px-3.5 py-1.5 text-sm font-medium text-white bg-[#1b2a4a] hover:bg-[#111c33] rounded disabled:opacity-50"
               >
-                {isSubmitting ? "Saving..." : "Save Changes"}
+                {isSubmitting ? "Saving..." : "Save"}
               </button>
             )}
           </div>

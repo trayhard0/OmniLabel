@@ -63,7 +63,7 @@ export function AutoSyncMenu({ onNewLabels }: { onNewLabels: () => void }) {
       <button
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
-        className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100 border border-gray-300 rounded whitespace-nowrap"
+        className="flex items-center gap-1.5 px-2.5 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-100 border border-gray-300 rounded whitespace-nowrap"
       >
         <span className={`w-2 h-2 rounded-full ${DOT[state.status]}`} />
         <span>Auto-sync {state.enabled ? "on" : "off"}</span>
@@ -72,7 +72,7 @@ export function AutoSyncMenu({ onNewLabels }: { onNewLabels: () => void }) {
       {isOpen && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setIsOpen(false)} />
-          <div className="absolute right-0 top-full mt-1 w-72 bg-white border border-gray-300 rounded shadow-md p-3 z-50 text-xs text-gray-700 space-y-2">
+          <div className="absolute right-0 top-full mt-1 w-80 max-w-[calc(100vw-2rem)] bg-white border border-gray-300 rounded shadow-md p-3 z-50 text-sm text-gray-700 space-y-2">
             <div className="flex items-center justify-between">
               <span id="auto-sync-label" className="font-semibold text-gray-900">
                 Label new emails automatically

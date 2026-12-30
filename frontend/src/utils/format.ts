@@ -66,3 +66,24 @@ export function formatEmailDateTime(value: string | number | null | undefined): 
   }
 }
 
+
+/** Time for today, day and month for this year, and the year only when it is an older one. */
+export function formatShortDate(value: string | null | undefined): string {
+  const d = new Date(value || "");
+  if (isNaN(d.getTime())) return "Unknown date";
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  }
+  return d.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: d.getFullYear() === now.getFullYear() ? undefined : "numeric",
+  });
+}
+
+/** The display name from a From header, without the address or surrounding quotes. */
+export function senderName(from: string | null | undefined): string {
+  const name = (from || "").replace(/<.*?>/, "").trim() || from || "Unknown sender";
+  return decodeHtmlEntities(name).replace(/^"(.*)"$/, "$1");
+}

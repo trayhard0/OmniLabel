@@ -5,6 +5,7 @@ export interface ToastMessage {
   id: string;
   type: "success" | "info" | "error";
   text: string;
+  onUndo?: () => void;
 }
 
 interface ToastProps {
@@ -24,11 +25,11 @@ export function ToastContainer({ toasts, onDismiss }: ToastProps) {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="flex flex-col gap-2 max-w-sm pointer-events-auto">
+    <div role="status" className="flex flex-col gap-2 max-w-sm pointer-events-auto">
       {toasts.map((t) => (
         <div
           key={t.id}
-          className={`flex items-center justify-between gap-3 px-3.5 py-2.5 bg-white border rounded-md shadow-sm text-xs text-gray-900 ${
+          className={`flex items-center justify-between gap-3 px-3.5 py-2.5 bg-white border rounded-md shadow-sm text-sm text-gray-900 ${
             t.type === "error"
               ? "border-red-300"
               : t.type === "info"
@@ -55,7 +56,19 @@ export function ToastContainer({ toasts, onDismiss }: ToastProps) {
             <span className="break-words">{t.text}</span>
           </div>
 
+          {t.onUndo && (
+            <button
+              onClick={() => {
+                onDismiss(t.id);
+                t.onUndo?.();
+              }}
+              className="font-semibold text-[#1b2a4a] hover:underline shrink-0"
+            >
+              Undo
+            </button>
+          )}
           <button
+            aria-label="Dismiss"
             onClick={() => onDismiss(t.id)}
             className="p-0.5 text-gray-500 hover:text-gray-900 rounded shrink-0"
           >
