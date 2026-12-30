@@ -8,6 +8,8 @@ $ml = Join-Path $root 'ml-service'
 $venv = Join-Path $ml '.venv'
 $venvPython = Join-Path $venv 'Scripts\python.exe'
 $frontend = Join-Path $root 'frontend'
+# Downloads from GitHub Releases come already built, so they need no Node.js and no Java compiler
+$isRelease = Test-Path (Join-Path $root 'version.txt')
 
 $log = Join-Path $stateDir 'logs\setup.log'
 New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
@@ -49,8 +51,9 @@ function Get-Output([string]$File, [string[]]$Arguments) {
 }
 
 function Test-Java {
-    $compiler = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin\javac.exe' } else { 'javac' }
-    (Get-Output $compiler '-version') -match 'javac (\d+)' -and [int]$Matches[1] -ge 17
+    $program = if ($isRelease) { 'java' } else { 'javac' }
+    if ($env:JAVA_HOME) { $program = Join-Path $env:JAVA_HOME "bin\$program.exe" }
+    (Get-Output $program '--version') -match '^(?:javac|java|openjdk) (\d+)' -and [int]$Matches[1] -ge 17
 }
 
 function Find-Python {
@@ -61,12 +64,15 @@ function Find-Python {
     }
 }
 
-function Test-Node { (Get-Output 'node' '--version') -match '^v(\d+)' -and [int]$Matches[1] -ge 22 }
+function Test-Node {
+    if ($isRelease) { return $true }
+    (Get-Output 'node' '--version') -match '^v(\d+)' -and [int]$Matches[1] -ge 22
+}
 
 function Install-Programs {
     Update-Path
     $missing = @()
-    if (-not (Test-Java)) { $missing += [pscustomobject]@{ name = 'Java 21'; id = 'EclipseAdoptium.Temurin.21.JDK'; site = 'https://adoptium.net/' } }
+    if (-not (Test-Java)) { $missing += [pscustomobject]@{ name = 'Java 21'; id = $(if ($isRelease) { 'EclipseAdoptium.Temurin.21.JRE' } else { 'EclipseAdoptium.Temurin.21.JDK' }); site = 'https://adoptium.net/' } }
     if (-not (Test-Path $venvPython) -and -not (Find-Python)) { $missing += [pscustomobject]@{ name = 'Python 3.14'; id = 'Python.Python.3.14'; site = 'https://www.python.org/downloads/' } }
     if (-not (Test-Node)) { $missing += [pscustomobject]@{ name = 'Node.js'; id = 'OpenJS.NodeJS.LTS'; site = 'https://nodejs.org/' } }
     if (-not $missing) { return }
@@ -77,7 +83,8 @@ function Install-Programs {
         throw 'Windows cannot install them for you here. Install them from the links above, then double-click OmniLabel again.'
     }
     Write-Host 'Windows can install them now, and may ask for your permission. This also accepts their licenses.'
-    if ((Read-Host 'Install them? (y/n)') -notmatch '^\s*y') { throw 'Nothing was installed. Double-click OmniLabel again when you are ready.' }
+    # The quotes matter: with nobody there to answer, Read-Host returns nothing, which must not count as a yes
+    if ("$(Read-Host 'Install them? (y/n)')" -notmatch '^\s*y') { throw 'Nothing was installed. Double-click OmniLabel again when you are ready.' }
     foreach ($program in $missing) {
         Say "Installing $($program.name)..."
         & winget install --id $program.id --exact --source winget --accept-package-agreements --accept-source-agreements
@@ -106,6 +113,7 @@ function Install-Packages {
         Invoke-Step 'Getting Python packages (takes several minutes)' $venvPython @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', 'requirements.txt') $ml
         Invoke-Step 'Getting the language model' $venvPython @('-c', 'import embedder; embedder.get_embedder()') $ml
     }
+    if ($isRelease) { return }
     Invoke-Once (Join-Path $frontend 'node_modules\omnilabel-setup.txt') (Join-Path $frontend 'pnpm-lock.yaml') {
         Invoke-Step 'Getting the page packages' 'npx.cmd' @('--yes', 'pnpm@12.9.1', 'install', '--frozen-lockfile') $frontend
     }
@@ -155,10 +163,23 @@ Page 1: create the registration
     Read-Host 'Press Enter here once you have clicked Enable' | Out-Null
 }
 
+# Opening a newer version, or the same one from a new place, takes over from the copy used before
+function Switch-Version {
+    $last = Join-Path $stateDir 'release.txt'
+    if (-not $isRelease -or -not (Test-Path $last)) { return }
+    if ((Get-Content $last -Raw).Trim() -eq "$(Get-Content (Join-Path $root 'version.txt')) $root") { return }
+    Say 'Switching to this version. Your labels are kept.'
+    & (Join-Path $PSScriptRoot 'stop.ps1') 6>&1 | Add-Content $log
+    Start-Sleep 2
+    $shortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'OmniLabel.lnk'
+    if (Test-Path $shortcut) { & (Join-Path $PSScriptRoot 'startup-shortcut.ps1') -Shortcut $shortcut }
+}
+
 try {
     Install-Programs
     Install-Packages
     Connect-Google
+    Switch-Version
     Say 'Opening OmniLabel. The first time takes a minute or two...'
     & (Join-Path $PSScriptRoot 'start.ps1') -Open 6>&1 | Add-Content $log
 } catch {

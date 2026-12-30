@@ -10,6 +10,8 @@ $root = Split-Path $PSScriptRoot
 $stateDir = if ($env:OMNILABEL_HOME) { $env:OMNILABEL_HOME } else { Join-Path $env:USERPROFILE '.omnilabel' }
 $logs = Join-Path $stateDir 'logs'
 $pidFile = Join-Path $stateDir 'processes.json'
+# Downloads from GitHub Releases come already built and have a version.txt
+$isRelease = Test-Path (Join-Path $root 'version.txt')
 New-Item -ItemType Directory -Force $logs, (Join-Path $stateDir 'app') | Out-Null
 
 function Test-Port([int]$Port) {
@@ -44,7 +46,7 @@ try {
     $frontend = Join-Path $root 'frontend'
     $page = Join-Path $frontend 'dist\index.html'
     $sources = 'src', 'public', 'index.html', 'package.json', 'vite.config.ts' | ForEach-Object { Join-Path $frontend $_ }
-    if (-not (Test-Path $page) -or (Get-Newest $sources) -gt (Get-Item $page).LastWriteTime) {
+    if (-not $isRelease -and (-not (Test-Path $page) -or (Get-Newest $sources) -gt (Get-Item $page).LastWriteTime)) {
         Write-Host 'Building the page...'
         Push-Location $frontend
         try { cmd /c "npm run build > `"$logs\page-build.log`" 2>&1" } finally { Pop-Location }
@@ -55,20 +57,29 @@ try {
         Write-Host 'The backend is already running (port 8080 is in use)'
     } else {
         $backend = Join-Path $root 'backend'
-        $built = Get-ChildItem (Join-Path $backend 'target\backend-*.jar') -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $built -or (Get-Newest (Join-Path $backend 'src\main'), (Join-Path $backend 'pom.xml')) -gt $built.LastWriteTime) {
+        $options = @()
+        $builtPath = Join-Path $backend 'target\backend-*.jar'
+        if ($isRelease) {
+            $builtPath = Join-Path $backend 'omnilabel.jar'
+            # Kept outside the OmniLabel folder, so labels survive replacing it with a newer version
+            $database = (Join-Path $stateDir 'data\omnilabel-db').Replace('\', '/')
+            $options = @("`"--spring.datasource.url=jdbc:h2:file:$database;AUTO_SERVER=TRUE;DB_CLOSE_DELAY=-1`"")
+        }
+        $built = Get-ChildItem $builtPath -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $isRelease -and (-not $built -or (Get-Newest (Join-Path $backend 'src\main'), (Join-Path $backend 'pom.xml')) -gt $built.LastWriteTime)) {
             Write-Host 'Building the backend...'
             Push-Location $backend
             try { cmd /c "`"$backend\mvnw.cmd`" -q -DskipTests package > `"$logs\build.log`" 2>&1" } finally { Pop-Location }
             if ($LASTEXITCODE -ne 0) { Write-Host "Build failed, see $logs\build.log" }
-            $built = Get-ChildItem (Join-Path $backend 'target\backend-*.jar') -ErrorAction SilentlyContinue | Select-Object -First 1
+            $built = Get-ChildItem $builtPath -ErrorAction SilentlyContinue | Select-Object -First 1
         }
         if (-not $built) { throw 'There is no backend build to run' }
         # Run a copy, because Windows locks a running jar and that would break the next build
         $jar = Join-Path $stateDir 'app\omnilabel.jar'
         Copy-Item $built.FullName $jar -Force
         $java = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin\java.exe' } else { 'java' }
-        Start-Hidden 'backend' $java @('-Xmx512m', '-jar', "`"$jar`"") $backend
+        Start-Hidden 'backend' $java (@('-Xmx512m', '-jar', "`"$jar`"") + $options) $backend
+        if ($isRelease) { Set-Content (Join-Path $stateDir 'release.txt') "$(Get-Content (Join-Path $root 'version.txt')) $root" -Encoding utf8 }
     }
 
     if ($Open) {

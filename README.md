@@ -72,7 +72,7 @@ that didn't work out, are in the [benchmark report](ml-service/benchmark/BENCHMA
 
 OmniLabel runs on Windows 10 and 11. You don't need to use the terminal.
 
-1. On the GitHub page, click **Code**, then **Download ZIP**.
+1. Download [OmniLabel.zip](https://github.com/trayhard0/OmniLabel/releases/latest/download/OmniLabel.zip).
 2. Right-click the downloaded file and choose **Properties**. Tick **Unblock** at the bottom and click
    **OK**. Windows marks files from the internet, and it can refuse to run them without this step.
 3. Right-click the file again, choose **Extract All**, and pick a place where the folder can stay.
@@ -80,7 +80,7 @@ OmniLabel runs on Windows 10 and 11. You don't need to use the terminal.
 
 The first time, a window opens and walks you through the rest:
 
-- **Programs.** If Java, Python or Node.js is missing, it asks before installing them.
+- **Programs.** If Java or Python is missing, it asks before installing them.
 - **Packages.** It downloads the packages and the language model. This can take several minutes.
 - **Your Gmail.** Google only lets a program read your mail if it is registered with them, so you make
   your own private registration. It's free. The window opens the two Google pages, tells you what to
@@ -96,7 +96,17 @@ continues where it stopped.
 
 To stop OmniLabel, right-click `scripts\stop.ps1` and choose **Run with PowerShell**.
 
-If you use Git, `git clone https://github.com/trayhard0/OmniLabel.git` replaces steps 1 to 3.
+### Updating
+
+Download the new version, then unblock, extract and open it the same way. It takes over from the old one,
+and you can delete the old folder afterwards. Your labels, training and Google sign-in are kept, because
+they are stored in a folder called `.omnilabel` in your user folder.
+
+### Running it from the source code
+
+Clone the repository and double-click `OmniLabel.cmd` in it. It also needs Node.js and a Java compiler,
+because it builds the app first, and it asks before installing those too. This way, labels are stored in
+`backend\data` inside the project.
 
 ## Using it
 

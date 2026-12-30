@@ -59,3 +59,6 @@ ml-service/benchmark/private/
 
 # Public Enron emails, rebuilt by benchmark/build_enron.py (real people, so not redistributed here)
 ml-service/benchmark/enron/
+
+# Built by scripts/make-release.ps1
+/release/
