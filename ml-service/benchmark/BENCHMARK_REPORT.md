@@ -89,6 +89,23 @@ asks fewer than the limit, because it only asks when an email nearly qualifies.
 - The averages asked are for familiar senders. For unseen senders they are 7, 13, 17 and 21.
 - The user also removes about one wrongly labeled email per label by the 20-question limit.
 
+## Speed
+
+Whole requests to the ML service on the author's Windows PC, without Gmail's download time. The app scores
+new emails in groups of up to 6. "Back to back" is a large scan. "After a pause" waits 3 seconds before
+each group, like a scheduled sync that finds a few new emails.
+
+| Milliseconds per email (median) | Personal, back to back | Personal, after a pause | Enron, back to back | Enron, after a pause |
+| --- | ---: | ---: | ---: | ---: |
+| 1 email | 34 | 73 | 34 | 76 |
+| Group of 5 | 13 | 24 | 17 | 28 |
+| **Group of 6** | **13** | **21** | 16 | 30 |
+| Group of 10 | 14 | 16 | 22 | 30 |
+| Saved emails scored for a new label, groups of 6 | 0.8 | | 0.8 | |
+
+- Grouping matters, but 5 or 6 makes no real difference. The gaps between them are within the noise.
+- Embeddings are saved, so a new label can score emails seen before without running the language model.
+
 ## Tried and Not Used: Full Email Text
 
 The classifier reads the sender, subject and Gmail's short preview. Replacing the preview words with
@@ -130,7 +147,7 @@ Implemented in `ml-service/config.py` and `ml-service/label_model.py`:
 - **Lexical features**: stateless `HashingVectorizer` word 1–2grams (`2^15` bins), weight `0.5`.
 - **Negative filtering**: sample up to `200` unlabeled negatives, drop any with max cosine `> 0.45` to a positive, append other labels' user-verified examples with max cosine `<= 0.75`. Explicit user rejections are never filtered.
 - **Classifier**: `LogisticRegression(C=8.0, class_weight="balanced")`, single global threshold `0.45`.
-- **Warm latency**: `18.0 ms` single email via `/classify-trained` (1 label); `33.6 ms/email` batched across 15 trained labels via `/classify-trained-batch`.
+- **Warm latency** (an earlier version, see [Speed](#speed) for the current one): `18.0 ms` single email via `/classify-trained` (1 label); `33.6 ms/email` batched across 15 trained labels via `/classify-trained-batch`.
 
 ## Summary Results (`k=10` random examples, 10-seed mean)
 
@@ -204,6 +221,8 @@ cd ml-service
 .\.venv\Scripts\python.exe benchmark\measure_questions.py --rules mix,0.15 --report --fixes 1
 # How many questions are enough (about 4 minutes)
 .\.venv\Scripts\python.exe benchmark\measure_questions.py --rules mix,0.15 --report --fixes 1 --limits 10,20,30,40
+# Speed (about 2 minutes, with little else running; add --enron to use the public emails)
+.\.venv\Scripts\python.exe benchmark\measure_speed.py
 
 # Enron (the first build downloads 443 MB)
 .\.venv\Scripts\python.exe benchmark\build_enron.py
