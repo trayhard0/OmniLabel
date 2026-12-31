@@ -21,7 +21,7 @@ rejection from a confirmation that you had applied.
 After the hackathon I thought it over and changed the idea. Everyone wants to keep tabs on something
 different, so why only job applications? I rebuilt it as a general tool that learns any label from your
 own examples. I also replaced the LLM with sentence transformers, which are much faster: scoring 225
-emails takes under 2 seconds on my computer, not counting the time to download them from Gmail.
+emails takes about 3 seconds on my computer, not counting the time to download them from Gmail.
 
 The goal is for the website to drop out of the picture. You visit it to set up your labels and answer a
 few questions, and after that everything happens in Gmail.
