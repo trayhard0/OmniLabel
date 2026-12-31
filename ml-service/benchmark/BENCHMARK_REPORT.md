@@ -233,6 +233,90 @@ What lowering the cutoff itself does (10 examples, precision / recall):
 | 0.35 | 0.851 / 0.792 | 0.816 / 0.562 | 0.800 / 0.417 | 0.745 / 0.201 |
 | 0.30 | 0.827 / 0.822 | 0.781 / 0.609 | 0.762 / 0.452 | 0.694 / 0.237 |
 
+## Tried and Not Used: A Cutoff Per Label
+
+Every label uses the 0.45 cutoff. The idea was to give each label its own, lower where that is safe, so it
+finds more. The rule had to work for labels users make themselves, so it could only use what the app knows
+about a label: its examples, answers, removals and scores.
+
+**Result: not adopted. Lowering cutoffs from yes/no answers costs precision, and the version that protects
+precision changes almost nothing.**
+
+Three rules were frozen before the final test:
+
+- **From answers:** the lowest cutoff where the user's answers between it and 0.45 are at least 70% yes, needing 3
+  answers and counting 4 imaginary ones that are half yes. Without answers it stays at 0.45.
+- **Only lower:** a logistic regression estimates how likely an email is to belong, from its score and the
+  label's number of examples, rejections and answers, share of yes answers, removals, leave-one-out scores and
+  number of emails near and above the cutoff. The label's cutoff is where that reaches 70%, between 0.25 and 0.45.
+- **Lower and raise:** the same estimate at 60%, between 0.25 and 0.60, so weak labels can become stricter.
+
+The rules were chosen on personal splits 200-203 and three Enron people (beck-s, farmer-d, kaminski-v). The
+results are from personal splits 100-109 and 5 splits of the other four Enron people, with 3 random picks of
+examples. Because of that, the Enron rows are not comparable with the other Enron tables. Questions follow
+the app's rule for 8 rounds, with one wrong label removed per round.
+
+| Personal inbox (P / R) | 0.45 (today) | From answers | Only lower | Lower and raise |
+| --- | --- | --- | --- | --- |
+| Familiar, 5 examples | 0.929 / 0.550 | same | 0.918 / 0.579 | 0.892 / 0.624 |
+| Familiar, 10 examples | 0.882 / 0.762 | same | 0.881 / 0.762 | 0.893 / 0.745 |
+| Familiar, 5 examples + 22 questions | 0.898 / 0.881 | 0.845 / 0.891 | 0.898 / 0.882 | 0.934 / 0.852 |
+| Familiar, 10 examples + 21 questions | 0.894 / 0.910 | 0.850 / 0.916 | 0.894 / 0.910 | 0.938 / 0.878 |
+| Unseen, 5 examples | 0.930 / 0.300 | same | 0.906 / 0.334 | 0.866 / 0.381 |
+| Unseen, 10 examples | 0.858 / 0.474 | same | 0.857 / 0.488 | **0.880 / 0.497** |
+| Unseen, 5 examples + 19 questions | 0.804 / 0.629 | **0.676** / 0.655 | 0.802 / 0.636 | 0.844 / 0.612 |
+| Unseen, 10 examples + 18 questions | 0.820 / 0.700 | **0.706** / 0.733 | 0.821 / 0.704 | 0.879 / 0.657 |
+
+| Enron, four people (P / R) | 0.45 (today) | From answers | Only lower | Lower and raise |
+| --- | --- | --- | --- | --- |
+| Familiar, 5 examples | 0.929 / 0.246 | same | 0.909 / 0.282 | 0.886 / 0.314 |
+| Familiar, 10 examples | 0.872 / 0.371 | same | 0.872 / 0.376 | 0.848 / 0.400 |
+| Familiar, 5 examples + 9 questions | 0.901 / 0.461 | 0.868 / 0.513 | 0.899 / 0.474 | 0.906 / 0.455 |
+| Familiar, 10 examples + 11 questions | 0.877 / 0.558 | 0.843 / 0.605 | 0.877 / 0.561 | 0.905 / 0.515 |
+| Unseen, 5 examples | 0.801 / 0.048 | same | 0.797 / 0.085 | 0.745 / 0.103 |
+| Unseen, 10 examples | 0.731 / 0.111 | same | 0.747 / 0.129 | 0.708 / 0.148 |
+| Unseen, 5 examples + 8 questions | 0.734 / 0.177 | 0.707 / 0.251 | 0.747 / 0.204 | 0.757 / 0.181 |
+| Unseen, 10 examples + 10 questions | 0.711 / 0.267 | 0.651 / 0.324 | 0.721 / 0.284 | 0.755 / 0.226 |
+
+- **From answers** lost precision in every row with questions. On the personal inbox it also found 1 to 6
+  points less than a shared cutoff at the same precision.
+- **Only lower** is safe from 10 examples (at most 0.1 points of precision lost), but adds 0 to 1.8 points of
+  recall. With 5 examples and no questions it costs 0.4 to 2.4 points of precision.
+- **Lower and raise** mostly trades recall for precision once there are answers. Its one clear gain on both is
+  for unseen senders on the personal inbox, with 10 examples and no questions.
+
+**Why answers do not make lowering safe.** On the personal inbox, questions use up the good near misses. This
+is the share of emails scoring 0.35 to 0.45 that really belong. Lowering the cutoff is only free where it is as
+high as today's precision, and it never is.
+
+| Emails scoring 0.35 to 0.45 that belong | No questions | After 2 rounds | After 8 rounds |
+| --- | ---: | ---: | ---: |
+| Personal, familiar, 5 examples | 70% | 44% | 28% |
+| Personal, familiar, 10 examples | 51% | 33% | 24% |
+| Personal, unseen, 5 examples | 74% | 45% | 35% |
+| Personal, unseen, 10 examples | 62% | 46% | 38% |
+| Enron, familiar, 5 examples | 79% | 72% | 66% |
+| Enron, familiar, 10 examples | 58% | 63% | 60% |
+| Enron, unseen, 5 examples | 78% | 72% | 68% |
+| Enron, unseen, 10 examples | 58% | 60% | 58% |
+
+**Also tried**
+
+- **Harder conditions** (3 splits, 2 picks): 10% wrong answers, a user tracking one label, near-identical
+  examples, and a user who never removes mistakes. "From answers" lost 1.6 to 19.1 points of precision after
+  questions in all of them.
+- **Letting the new cutoff also decide which questions get asked** (3 splits, 2 picks): the same conclusion.
+- **Other ways to set the cutoff, on the tuning splits only:** needing 80% yes answers (rarely changed the
+  cutoff, and cost up to 6.3 points of precision for unseen senders when it did), using only the last 10
+  answers, the scores of the label's own held-out examples, going just above the highest-scoring non-examples,
+  and picking the cutoff by cross-validation. None gave a reliable gain.
+
+The answers are simulated, and Enron with unseen senders is noisy because few emails get labeled.
+`measure_cutoffs.py` reproduces everything in this section.
+
+**When to revisit:** only with new information about a label that the scores and answers do not already
+contain. A different formula over the same inputs is unlikely to help.
+
 ## Earlier Experiments
 
 Everything below was measured with the earlier labels, and is kept because it is how the settings were chosen.
@@ -345,6 +429,8 @@ cd ml-service
 .\.venv\Scripts\python.exe benchmark\measure_full_text.py --tune
 .\.venv\Scripts\python.exe benchmark\measure_full_text.py --data personal --accuracy 0.9
 .\.venv\Scripts\python.exe benchmark\measure_full_text.py --ideas
+# A cutoff per label (about 4 minutes; needs the private emails and Enron, --help lists the harder conditions)
+.\.venv\Scripts\python.exe benchmark\measure_cutoffs.py
 # Earlier experiments
 .\.venv\Scripts\python.exe benchmark\eval_label_model.py
 .\.venv\Scripts\python.exe benchmark\ablation_study.py --stage 1
