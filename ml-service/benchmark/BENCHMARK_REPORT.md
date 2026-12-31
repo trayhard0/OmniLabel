@@ -71,6 +71,24 @@ labeled email per round.
 - About half of the emails scoring 0.15 to 0.20 truly belong, and 80% of those from 0.35 to 0.45.
   Below 0.05 only 3% do.
 
+### How many questions are enough?
+
+The same simulation, stopping each label once it has asked a set number of questions. OmniLabel often
+asks fewer than the limit, because it only asks when an email nearly qualifies.
+
+| Most questions per label | Asked on average | Familiar senders (P / R) | Unseen senders (P / R) | Always 5, familiar (P / R) |
+| ---: | ---: | --- | --- | --- |
+| 0 | 0 | 0.943 / 0.537 | 0.931 / 0.228 | 0.943 / 0.537 |
+| 10 | 8 | 0.901 / 0.761 | 0.846 / 0.528 | 0.908 / 0.708 |
+| **20** | **14** | **0.882 / 0.830** | 0.834 / 0.579 | 0.904 / 0.784 |
+| 30 | 19 | 0.879 / 0.858 | 0.810 / 0.605 | 0.900 / 0.815 |
+| 40 | 22 | 0.880 / 0.873 | 0.826 / 0.613 | 0.901 / 0.847 |
+
+- **Most of the gain comes early.** With at most 20 questions, recall for familiar senders goes from
+  54% to 83%. Allowing 40 adds only 4 more points.
+- The averages asked are for familiar senders. For unseen senders they are 7, 13, 17 and 21.
+- The user also removes about one wrongly labeled email per label by the 20-question limit.
+
 ## Tried and Not Used: Full Email Text
 
 The classifier reads the sender, subject and Gmail's short preview. Replacing the preview words with
@@ -184,6 +202,8 @@ cd ml-service
 .\.venv\Scripts\python.exe benchmark\measure.py --senders unseen
 # Which emails to ask about (about 5 minutes; without --report it uses the splits that chose the rule)
 .\.venv\Scripts\python.exe benchmark\measure_questions.py --rules mix,0.15 --report --fixes 1
+# How many questions are enough (about 4 minutes)
+.\.venv\Scripts\python.exe benchmark\measure_questions.py --rules mix,0.15 --report --fixes 1 --limits 10,20,30,40
 
 # Enron (the first build downloads 443 MB)
 .\.venv\Scripts\python.exe benchmark\build_enron.py
