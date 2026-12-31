@@ -122,6 +122,117 @@ the first 400 characters of the body was the best of nine ways to use the full t
 It was not adopted. The gain is about 2 points of precision on one inbox and none on Enron, while
 reading a full message costs three times as much of Gmail's quota (60 units instead of 20).
 
+### Reading the full text only near the cutoff
+
+The obvious fix for the quota is to read the full text only when the preview leaves the model unsure. An
+email whose preview scores 0.20 to 0.55 is scored again on the first 800 characters of its body. That needs
+a second model per label, trained on the full text of the examples and answers and on the previews of the
+sampled negatives. The cutoff stays at 0.45. This was chosen on splits 200-205 of the personal inbox and then
+frozen. Enron was not used to choose anything.
+
+**Result: a small gain on the personal inbox, close to none on Enron, and a large one for rejections. Not adopted.**
+
+"Real gain" is recall in points against today's model with its cutoff moved to the same precision. Labeling
+more emails always raises recall, so a plain before-and-after comparison would flatter the idea. Questions
+follow the app's rule, up to 20 per label, with one wrong label removed per round. Personal results use 10
+splits and Enron 5, with 10 random picks of examples (3 with questions).
+
+| Personal inbox (P / R) | Preview (today) | Selective | Everything in full | Real gain |
+| --- | --- | --- | --- | ---: |
+| Familiar, 5 examples | 0.930 / 0.544 | 0.931 / 0.585 | 0.947 / 0.557 | **+4.5** |
+| Familiar, 10 examples | 0.888 / 0.737 | 0.887 / 0.772 | 0.903 / 0.746 | **+3.2** |
+| Familiar, 5 examples + questions | 0.902 / 0.843 | 0.883 / 0.865 | 0.906 / 0.850 | +1.1 |
+| Familiar, 10 examples + questions | 0.895 / 0.891 | 0.888 / 0.913 | 0.906 / 0.904 | +1.5 |
+| Unseen, 5 examples | 0.931 / 0.303 | 0.916 / 0.357 | 0.918 / 0.337 | +2.7 |
+| Unseen, 10 examples | 0.875 / 0.472 | 0.868 / 0.548 | 0.875 / 0.533 | **+6.2** |
+| Unseen, 5 examples + questions | 0.818 / 0.594 | 0.824 / 0.633 | 0.834 / 0.613 | **+4.5** |
+| Unseen, 10 examples + questions | 0.844 / 0.671 | 0.838 / 0.713 | 0.849 / 0.706 | +3.6 |
+
+| Enron (P / R) | Preview (today) | Selective | Everything in full | Real gain |
+| --- | --- | --- | --- | ---: |
+| Familiar, 5 examples | 0.896 / 0.223 | 0.896 / 0.233 | 0.908 / 0.222 | +1.1 |
+| Familiar, 10 examples | 0.852 / 0.360 | 0.835 / 0.384 | 0.857 / 0.361 | +0.3 |
+| Familiar, 5 examples + questions | 0.886 / 0.389 | 0.884 / 0.408 | 0.894 / 0.397 | +1.7 |
+| Familiar, 10 examples + questions | 0.861 / 0.478 | 0.847 / 0.507 | 0.860 / 0.484 | +0.7 |
+| Unseen, 5 examples | 0.862 / 0.072 | 0.855 / 0.090 | 0.866 / 0.082 | +0.8 |
+| Unseen, 10 examples | 0.811 / 0.148 | 0.766 / 0.179 | 0.806 / 0.161 | 0.0 |
+| Unseen, 5 examples + questions | 0.817 / 0.164 | 0.808 / 0.194 | 0.824 / 0.183 | +1.7 |
+| Unseen, 10 examples + questions | 0.781 / 0.233 | 0.747 / 0.275 | 0.775 / 0.260 | +0.1 |
+
+- **Precision is not fully protected.** It fell by up to 1.9 points on the personal inbox and 4.5 on Enron.
+- **Questions matter far more.** From 5 examples, familiar senders, they take recall from 0.544 to 0.843.
+- If a simulated user gets 10% of answers wrong, the real gain is still 1.2 to 3.8 points, with precision at
+  most 1 point lower than the preview's.
+
+**Rejections** (personal inbox, precision / recall). The benchmark's labels were assigned from previews. In 20
+of the 81 real rejections the bad news only comes later in the email, and those were marked optional or as
+confirmations. The last two columns count them as rejections, after reading the matching passage in each one.
+
+| Rejections only | Preview | Selective | Preview, body-verified | Selective, body-verified |
+| --- | --- | --- | --- | --- |
+| Familiar, 5 examples | 0.515 / 0.176 | 0.595 / 0.260 | 0.545 / 0.149 | 0.637 / 0.234 |
+| Familiar, 10 examples | 0.460 / 0.512 | **0.516 / 0.639** | 0.507 / 0.464 | **0.577 / 0.613** |
+| Familiar, 5 examples + questions | 0.617 / 0.570 | 0.596 / 0.756 | 0.669 / 0.536 | 0.659 / 0.743 |
+| Familiar, 10 examples + questions | 0.563 / 0.687 | 0.574 / 0.822 | 0.625 / 0.668 | 0.642 / 0.815 |
+| Unseen, 5 examples | 0.546 / 0.157 | 0.638 / 0.254 | 0.589 / 0.130 | 0.697 / 0.230 |
+| Unseen, 10 examples | 0.498 / 0.452 | 0.573 / 0.606 | 0.559 / 0.399 | 0.647 / 0.569 |
+| Unseen, 5 examples + questions | 0.601 / 0.523 | 0.624 / 0.737 | 0.659 / 0.465 | 0.691 / 0.689 |
+| Unseen, 10 examples + questions | 0.613 / 0.647 | 0.586 / 0.784 | 0.675 / 0.590 | 0.663 / 0.751 |
+
+**Gmail cost.** An unsure email costs 20 units for its preview and 60 more for the full text, 80 in all. The
+more labels a user tracks, the more often at least one of them is unsure.
+
+| Units per new email | Personal | Enron |
+| --- | ---: | ---: |
+| Preview only (today) | 20 | 20 |
+| Selective, one label | 21.5 to 23.5 | 21.3 to 24.4 |
+| Selective, every label (16 personal, 10 per Enron inbox) | 41 to 58 | 32 to 55 |
+| Everything in full | 60 | 60 |
+
+Training also needs full text once: 12% to 23% of the personal training email with examples only, and 63% to
+72% after questions (Enron: 20% to 40%, and 56% to 72%).
+
+**Settings compared** (tuning splits, familiar senders, 10 examples, scores 0.20 to 0.70 read in full; preview
+alone is 0.892 / 0.759).
+
+| Full text used | Today's model, not retrained | Full text for examples only | Full text for all training email |
+| --- | --- | --- | --- |
+| First 400 characters | 0.905 / 0.737 | 0.906 / 0.771 | 0.911 / 0.762 |
+| **First 800 characters** | 0.911 / 0.727 | **0.897 / 0.787** | 0.906 / 0.767 |
+| First 1,500 characters | 0.911 / 0.720 | 0.889 / 0.797 | 0.900 / 0.771 |
+| Preview + next 400 characters | 0.904 / 0.733 | 0.901 / 0.777 | 0.907 / 0.765 |
+
+- Scoring full text with today's preview-trained model loses recall, so the second model is required.
+- Narrowing the range to 0.20-0.55 kept the gain (0.893 / 0.791) and read fewer emails.
+
+**When to revisit:** if missed rejections become a real complaint, as an opt-in for that label only. The app
+would then read some email bodies, which the README promises it does not do.
+
+## Tried and Not Used: Ideas That Need No Extra Gmail Reads
+
+Personal inbox, 4 tuning splits, 5 picks of examples. Each cell is recall at today's precision, so a useful
+idea has to beat the first row. None does by more than 0.7 points: they label more or fewer emails, which moving the
+cutoff already does.
+
+| Idea | Familiar, 5 | Familiar, 10 | Unseen, 5 | Unseen, 10 |
+| --- | ---: | ---: | ---: | ---: |
+| Today | 0.550 | 0.762 | 0.324 | 0.525 |
+| Drop sampled negatives scoring over 0.1 | 0.549 | 0.761 | 0.319 | 0.514 |
+| Drop sampled negatives scoring over 0.2 | 0.551 | 0.764 | 0.331 | 0.520 |
+| Learn from its own labels over 0.8, up to 10 | 0.483 | 0.734 | 0.316 | 0.465 |
+| Learn from its own labels over 0.7, up to 20 | 0.496 | 0.708 | 0.268 | 0.373 |
+| Stricter negative filter (0.35) | 0.531 | 0.748 | 0.308 | 0.504 |
+| Every unlabeled email as a negative | 0.534 | 0.743 | 0.318 | 0.514 |
+
+What lowering the cutoff itself does (10 examples, precision / recall):
+
+| Cutoff | Personal, familiar | Personal, unseen | Enron, familiar | Enron, unseen |
+| ---: | --- | --- | --- | --- |
+| **0.45** | 0.888 / 0.737 | 0.875 / 0.472 | 0.852 / 0.360 | 0.810 / 0.148 |
+| 0.41 | 0.875 / 0.759 | 0.854 / 0.507 | 0.836 / 0.381 | 0.785 / 0.166 |
+| 0.35 | 0.851 / 0.792 | 0.816 / 0.562 | 0.800 / 0.417 | 0.745 / 0.201 |
+| 0.30 | 0.827 / 0.822 | 0.781 / 0.609 | 0.762 / 0.452 | 0.694 / 0.237 |
+
 ## Earlier Experiments
 
 Everything below was measured with the earlier labels, and is kept because it is how the settings were chosen.
@@ -227,6 +338,13 @@ cd ml-service
 # Enron (the first build downloads 443 MB)
 .\.venv\Scripts\python.exe benchmark\build_enron.py
 .\.venv\Scripts\python.exe benchmark\measure_enron.py
+# Full text near the cutoff (needs private/bodies.jsonl; about 5 minutes each)
+.\.venv\Scripts\python.exe benchmark\measure_full_text.py --data personal
+.\.venv\Scripts\python.exe benchmark\measure_full_text.py --data enron
+# Its settings, wrong answers, and the ideas that need no extra Gmail reads
+.\.venv\Scripts\python.exe benchmark\measure_full_text.py --tune
+.\.venv\Scripts\python.exe benchmark\measure_full_text.py --data personal --accuracy 0.9
+.\.venv\Scripts\python.exe benchmark\measure_full_text.py --ideas
 # Earlier experiments
 .\.venv\Scripts\python.exe benchmark\eval_label_model.py
 .\.venv\Scripts\python.exe benchmark\ablation_study.py --stage 1
