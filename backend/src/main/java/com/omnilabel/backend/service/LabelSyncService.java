@@ -66,8 +66,6 @@ public class LabelSyncService {
         this.gmailMemberRepository = gmailMemberRepository;
     }
 
-    public static final int DESIGN_K = 10;
-    public static final int CLIFF_TARGET = 40;
     private static final int SAMPLED_NEG_TARGET = 200;
     private static final int SYNC_DIFF_MAX_CHECK = 30;
     /** Emails labeled in Gmail that one check reads. The rest wait for the next check. */

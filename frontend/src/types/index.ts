@@ -12,8 +12,6 @@ export type SmartLabel = {
   exampleCount: number;
   confirmedCount: number;
   unlabelCount: number;
-  cliffTarget: number;
-  designK: number;
   usesTrainedModel: boolean;
   createdAt: string;
 };
@@ -72,8 +70,6 @@ export type TrainingStats = {
   confirmedCount: number;
   totalPositives: number;
   unlabelCount: number;
-  designK: number;
-  cliffTarget: number;
   usesTrainedModel: boolean;
 };
 

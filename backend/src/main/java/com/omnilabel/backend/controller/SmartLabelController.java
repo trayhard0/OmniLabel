@@ -290,8 +290,6 @@ public class SmartLabelController {
                 conf,
                 totalPos,
                 unl,
-                LabelSyncService.DESIGN_K,
-                LabelSyncService.CLIFF_TARGET,
                 totalPos > 0
         );
     }
@@ -415,8 +413,6 @@ public class SmartLabelController {
                 ex,
                 conf,
                 unl,
-                LabelSyncService.CLIFF_TARGET,
-                LabelSyncService.DESIGN_K,
                 totalPos > 0,
                 l.getCreatedAt()
         );

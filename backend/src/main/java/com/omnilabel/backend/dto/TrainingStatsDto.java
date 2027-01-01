@@ -10,7 +10,5 @@ public record TrainingStatsDto(
         long confirmedCount,
         long totalPositives,
         long unlabelCount,
-        int designK,
-        int cliffTarget,
         boolean usesTrainedModel
 ) {}

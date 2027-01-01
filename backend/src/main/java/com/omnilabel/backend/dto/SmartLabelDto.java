@@ -16,8 +16,6 @@ public record SmartLabelDto(
         long exampleCount,
         long confirmedCount,
         long unlabelCount,
-        int cliffTarget,
-        int designK,
         boolean usesTrainedModel,
         Instant createdAt
 ) {}

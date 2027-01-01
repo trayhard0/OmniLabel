@@ -370,7 +370,7 @@ export default function App() {
       return next;
     });
     setReviewRefreshKey((k) => k + 1);
-    addToast(`"${updated.name}" has now learned from ${updated.positiveCount} examples.`, "success");
+    addToast(`"${updated.name}" now has ${updated.exampleCount} example${updated.exampleCount === 1 ? "" : "s"}.`, "success");
   };
 
   const handleReviewAnswered = async (updated: SmartLabel) => {

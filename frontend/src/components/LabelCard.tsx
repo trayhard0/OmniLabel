@@ -20,6 +20,34 @@ const SETUP_STEPS = [
   ["Correct its mistakes", "Every answer teaches it what you mean."],
 ];
 
+/** Most of the improvement in the benchmark comes before this point. See "How many questions are enough?" there. */
+const EXAMPLE_GOAL = 10;
+const ANSWER_GOAL = 20;
+
+function GoalBar({ name, count, goal }: { name: string; count: number; goal: number }) {
+  const isReached = count >= goal;
+  return (
+    <div className="flex items-center gap-3">
+      <span className="w-32 shrink-0">{name}</span>
+      <div
+        role="progressbar"
+        aria-label={name}
+        aria-valuenow={Math.min(count, goal)}
+        aria-valuemin={0}
+        aria-valuemax={goal}
+        aria-valuetext={`${count}, goal ${goal}`}
+        className="w-24 sm:w-32 h-2 bg-gray-200 rounded-full overflow-hidden"
+      >
+        <div
+          className={`h-full ${isReached ? "bg-emerald-600" : "bg-[#1b2a4a]"}`}
+          style={{ width: `${Math.min(100, (count / goal) * 100)}%` }}
+        />
+      </div>
+      <span className="whitespace-nowrap">{isReached ? `${count} ✓` : `${count} of ${goal}`}</span>
+    </div>
+  );
+}
+
 export function LabelCard({
   label,
   isSyncing,
@@ -32,7 +60,7 @@ export function LabelCard({
   onDelete,
 }: LabelCardProps) {
   const isTrained = label.usesTrainedModel;
-  const progress = Math.min(100, Math.round((label.positiveCount / Math.max(1, label.cliffTarget)) * 100));
+  const answerCount = label.confirmedCount + label.unlabelCount;
 
   return (
     <section className="bg-white border border-gray-300 rounded-md p-5">
@@ -117,24 +145,9 @@ export function LabelCard({
       </div>
 
       {isTrained ? (
-        <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-gray-700">
-          <div
-            role="progressbar"
-            aria-label="Examples learned from"
-            aria-valuenow={label.positiveCount}
-            aria-valuemin={0}
-            aria-valuemax={label.cliffTarget}
-            className="w-32 h-2 bg-gray-200 rounded-full overflow-hidden"
-          >
-            <div className="h-full bg-[#1b2a4a]" style={{ width: `${progress}%` }} />
-          </div>
-          <span>
-            Learned from {label.positiveCount} example{label.positiveCount === 1 ? "" : "s"}
-            {label.unlabelCount > 0 && ` and ${label.unlabelCount} correction${label.unlabelCount === 1 ? "" : "s"}`}
-          </span>
-          {label.positiveCount < label.cliffTarget && (
-            <span className="text-gray-500">Goal: {label.cliffTarget} for best results</span>
-          )}
+        <div className="mt-4 space-y-1.5 text-sm text-gray-700">
+          <GoalBar name="Examples" count={label.exampleCount} goal={EXAMPLE_GOAL} />
+          <GoalBar name="Yes or no answers" count={answerCount} goal={ANSWER_GOAL} />
         </div>
       ) : (
         <div className="mt-5 pt-5 border-t border-gray-200">

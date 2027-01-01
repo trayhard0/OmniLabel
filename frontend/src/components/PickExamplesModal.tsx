@@ -63,7 +63,7 @@ export function PickExamplesModal({ isOpen, label, onClose, onSave }: PickExampl
             </h2>
             <p className="text-sm text-gray-600 mt-0.5">
               Tick 5–10 emails that belong here, as varied as you can.
-              {label.positiveCount > 0 && ` It already has ${label.positiveCount}.`}
+              {label.exampleCount > 0 && ` It already has ${label.exampleCount}.`}
             </p>
           </div>
           <button

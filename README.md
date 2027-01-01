@@ -141,7 +141,8 @@ If you work on the page with `npm run dev`, Vite serves it on port 5173 and expe
    own. Tick 5 to 10 emails that belong in it. Varied examples work better than five copies of the
    same newsletter.
 2. Click **Add emails** to scan 100 recent emails, or use the arrow next to it to scan 500.
-3. Go through the results. Click **Correct** or **Remove**, and answer the questions if there are any.
+3. Go through the results. Click **Correct** or **Remove**, and answer the questions if there are any. Two
+   bars show how far along a label is. Aim for 10 examples and 20 yes or no answers.
 4. Turn on **Auto-sync** and choose when it checks for new mail: every so often, from 10 minutes to
    12 hours, or once a day at a time you pick. If you read your email at 9:00, set it to 8:50 and your
    labels will be ready. It starts when you log in to Windows and catches up on anything it missed while
