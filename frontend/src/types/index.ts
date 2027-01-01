@@ -142,10 +142,16 @@ export type UpdateLabelRequest = {
   isClearExistingEmails?: boolean;
 };
 
-/** Both are null when there is no newer version. */
 export interface AppUpdate {
+  /** The version that is running, or null when running from source. */
+  current: string | null;
+  /** These two are null when there is no newer version. */
   version: string | null;
   url: string | null;
+  /** False if the download could not be checked, so it has to be installed by hand. */
+  canInstall: boolean;
+  state: "idle" | "downloading" | "installing" | "restarting" | "failed";
+  message: string;
 }
 
 export interface AutoSync {

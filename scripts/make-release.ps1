@@ -22,7 +22,7 @@ if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 'scripts', 'backend', 'frontend', 'ml-service' | ForEach-Object { New-Item -ItemType Directory -Force (Join-Path $app $_) | Out-Null }
 # Only what is named here goes in, so private files in the project folder cannot end up in a release
 Copy-Item "$root\OmniLabel.cmd", "$root\LICENSE" $app
-'setup', 'start', 'stop', 'startup-shortcut' | ForEach-Object { Copy-Item "$root\scripts\$_.ps1" "$app\scripts" }
+'setup', 'start', 'stop', 'startup-shortcut', 'update' | ForEach-Object { Copy-Item "$root\scripts\$_.ps1" "$app\scripts" }
 Copy-Item (Get-ChildItem "$root\backend\target\backend-*.jar" | Select-Object -First 1).FullName "$app\backend\omnilabel.jar"
 Copy-Item "$root\frontend\dist" "$app\frontend" -Recurse
 'app', 'classifier', 'config', 'embedder', 'label_model', 'vector_store' | ForEach-Object { Copy-Item "$root\ml-service\$_.py" "$app\ml-service" }

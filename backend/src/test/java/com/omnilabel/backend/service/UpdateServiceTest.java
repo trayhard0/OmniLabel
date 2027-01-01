@@ -59,7 +59,7 @@ class UpdateServiceTest {
         latest("v9.0.0");
         UpdateService service = new UpdateService(dir.resolve("missing.txt").toString(), url());
         service.checkIfDue(start);
-        assertNull(service.newerVersion());
+        assertNull(service.newer());
         assertEquals(0, requests);
     }
 
@@ -74,7 +74,7 @@ class UpdateServiceTest {
         latest("v1.0.3");
         service.checkIfDue(start.plus(Duration.ofHours(24)));
         assertEquals(2, requests);
-        assertEquals("1.0.3", service.newerVersion());
+        assertEquals("1.0.3", service.newer().version());
     }
 
     @Test
@@ -87,13 +87,29 @@ class UpdateServiceTest {
         for (String bad : new String[]{"", "not json", "{}", "[]", "{\"tag_name\":\"v1.0.3/../../elsewhere\"}"}) {
             body = bad;
             service.checkIfDue(start);
-            assertNull(service.newerVersion(), bad);
+            assertNull(service.newer(), bad);
         }
         assertEquals(6, requests);
 
         latest("v1.0.3");
         service.checkIfDue(start.plus(Duration.ofMinutes(10)));
-        assertEquals("1.0.3", service.newerVersion());
+        assertEquals("1.0.3", service.newer().version());
+    }
+
+    @Test
+    void readsTheFingerprintOfTheDownloadOnly() throws Exception {
+        String sha = "ab".repeat(32);
+        body = """
+                {"tag_name":"v1.1.0","assets":[
+                  {"name":"other.zip","digest":"sha256:%s"},
+                  {"name":"OmniLabel.zip","digest":"sha256:%s"}]}""".formatted("cd".repeat(32), sha);
+        UpdateService service = running("1.0.2");
+        service.checkIfDue(start);
+        assertEquals(new UpdateService.Release("1.1.0", sha), service.newer());
+
+        latest("v1.1.0");
+        service.checkIfDue(start.plus(Duration.ofDays(1)));
+        assertEquals(new UpdateService.Release("1.1.0", null), service.newer());
     }
 
     @Test
@@ -101,14 +117,14 @@ class UpdateServiceTest {
         UpdateService service = running("1.0.2");
         github.stop(0);
         service.checkIfDue(start);
-        assertNull(service.newerVersion());
+        assertNull(service.newer());
     }
 
     private String newerThan(String current, String latestTag) throws Exception {
         latest(latestTag);
         UpdateService service = running(current);
         service.checkIfDue(start);
-        return service.newerVersion();
+        return service.newer() == null ? null : service.newer().version();
     }
 
     private UpdateService running(String version) throws Exception {

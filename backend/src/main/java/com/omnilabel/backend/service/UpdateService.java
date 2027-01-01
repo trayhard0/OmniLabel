@@ -1,5 +1,6 @@
 package com.omnilabel.backend.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,7 +21,7 @@ import java.util.Arrays;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Asks GitHub once a day whether there is a newer release. It only tells the page, and never installs anything. */
+/** Asks GitHub once a day whether there is a newer release. UpdateInstaller installs it if the user wants to. */
 @Service
 public class UpdateService {
 
@@ -29,12 +30,15 @@ public class UpdateService {
             .connectTimeout(Duration.ofSeconds(10))
             .build();
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    /** The fingerprint is null if GitHub did not give one, and then the download cannot be checked. */
+    public record Release(String version, String sha256) {}
+
     private static final Pattern VERSION = Pattern.compile("v?(\\d{1,6})\\.(\\d{1,6})\\.(\\d{1,6})");
 
     private final String latestUrl;
     /** Null when running from source, which has no version and is updated with git. */
     private final int[] current;
-    private volatile String newerVersion;
+    private volatile Release newer;
     private Instant lastAnswer = Instant.EPOCH;
 
     public UpdateService(@Value("${omnilabel.version-file:../version.txt}") String versionFile,
@@ -43,9 +47,14 @@ public class UpdateService {
         this.current = readVersion(Path.of(versionFile));
     }
 
-    /** The newer version's number, such as 1.0.3, or null if there is none that we know of. */
-    public String newerVersion() {
-        return newerVersion;
+    /** The newer release, or null if there is none that we know of. */
+    public Release newer() {
+        return newer;
+    }
+
+    /** The version that is running, such as 1.0.3, or null when running from source. */
+    public String current() {
+        return current == null ? null : text(current);
     }
 
     /** Runs often so that a check missed while offline is made up soon, but stops asking for a day after an answer. */
@@ -63,10 +72,10 @@ public class UpdateService {
                     .build();
             HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) throw new IOException("GitHub answered " + response.statusCode());
-            int[] latest = parse(MAPPER.readTree(response.body()).path("tag_name").asText());
+            JsonNode release = MAPPER.readTree(response.body());
+            int[] latest = parse(release.path("tag_name").asText());
             if (latest == null) throw new IOException("The latest release has no version number");
-            newerVersion = Arrays.compare(latest, current) > 0
-                    ? latest[0] + "." + latest[1] + "." + latest[2] : null;
+            newer = Arrays.compare(latest, current) > 0 ? new Release(text(latest), fingerprint(release)) : null;
             lastAnswer = now;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -74,6 +83,20 @@ public class UpdateService {
             // Not worth bothering anyone about, for example when there is no internet
             log.debug("Could not check for a new version: {}", e.toString());
         }
+    }
+
+    private static String fingerprint(JsonNode release) {
+        for (JsonNode asset : release.path("assets")) {
+            String digest = asset.path("digest").asText();
+            if (asset.path("name").asText().equals("OmniLabel.zip") && digest.matches("sha256:[0-9a-f]{64}")) {
+                return digest.substring("sha256:".length());
+            }
+        }
+        return null;
+    }
+
+    private static String text(int[] version) {
+        return version[0] + "." + version[1] + "." + version[2];
     }
 
     private static int[] readVersion(Path file) {

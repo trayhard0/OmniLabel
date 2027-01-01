@@ -115,11 +115,17 @@ Double-clicking **OmniLabel** always opens the right address. The ports it is us
 
 ### Updating
 
-An "Update available" button appears at the top of the page when there is a new version. It opens that
-version's page on GitHub. Download `OmniLabel.zip` there, then unblock, extract and open it the same way.
-The new version takes over from the old one, and you can delete the old folder afterwards. Your labels,
-training and Google sign-in are kept, because they are stored in a folder called `.omnilabel` in your user
-folder.
+When there is a new version, an "Update available" button appears at the top of the page. Click it, then
+**Update now**. OmniLabel downloads the new version, installs it and restarts, which takes a few minutes. Your
+labels, training and Google sign-in are kept, because they are stored in a folder called `.omnilabel` in your
+user folder.
+
+The new version is installed next to the old one, and the old one is only deleted once the new one is
+running. If something goes wrong, the old version is put back along with a copy of your data from just before
+the update.
+
+Versions before 1.1.0 cannot do this. Download the new version and open it the same way as the first time. It
+takes over from the old one, and you can delete the old folder afterwards.
 
 ### Running it from the source code
 

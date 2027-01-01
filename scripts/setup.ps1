@@ -1,5 +1,8 @@
 # Gets OmniLabel ready and opens it. OmniLabel.cmd runs this on every double-click, so steps that are
 # already done are skipped, and a setup that was interrupted picks up where it stopped.
+#
+#   -Prepare   only installs the packages, without asking anything or opening OmniLabel. For update.ps1.
+param([switch]$Prepare)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path $PSScriptRoot
@@ -34,6 +37,7 @@ function Invoke-Step([string]$What, [string]$File, [string[]]$Arguments, [string
     $output, $errors | ForEach-Object { Get-Content $_ | Add-Content $log; Remove-Item $_ }
     if ($process.ExitCode -eq 0) { Write-Host '  done' -ForegroundColor Green; return }
     Write-Host '  failed' -ForegroundColor Red
+    if ($Prepare) { throw 'The new version could not be installed. Check your internet connection and try again.' }
     throw "Check your internet connection, then double-click OmniLabel again to continue. Details are in $log"
 }
 
@@ -76,6 +80,7 @@ function Install-Programs {
     if (-not (Test-Path $venvPython) -and -not (Find-Python)) { $missing += [pscustomobject]@{ name = 'Python 3.14'; id = 'Python.Python.3.14'; site = 'https://www.python.org/downloads/' } }
     if (-not (Test-Node)) { $missing += [pscustomobject]@{ name = 'Node.js'; id = 'OpenJS.NodeJS.LTS'; site = 'https://nodejs.org/' } }
     if (-not $missing) { return }
+    if ($Prepare) { throw "The new version also needs $($missing.name -join ' and '), so it has to be installed by hand." }
 
     Say 'OmniLabel needs these free programs, which are not on this computer yet:'
     $missing | ForEach-Object { Write-Host "  $($_.name)  ($($_.site))" }
@@ -179,11 +184,13 @@ function Switch-Version {
 try {
     Install-Programs
     Install-Packages
+    if ($Prepare) { return }
     Connect-Google
     Switch-Version
     Say 'Opening OmniLabel. The first time takes a minute or two...'
     & (Join-Path $PSScriptRoot 'start.ps1') -Open 6>&1 | Add-Content $log
 } catch {
+    if ($Prepare) { throw }
     Write-Host ''
     Write-Host $_.Exception.Message -ForegroundColor Red
     exit 1

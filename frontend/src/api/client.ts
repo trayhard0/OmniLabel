@@ -28,6 +28,12 @@ export async function fetchUpdate(): Promise<AppUpdate> {
   return r.json();
 }
 
+export async function installUpdate(): Promise<AppUpdate> {
+  const r = await fetch("/api/update", { method: "POST" });
+  if (!r.ok) throw new Error(`Failed to start the update: ${r.status}`);
+  return r.json();
+}
+
 export async function fetchLabels(): Promise<SmartLabel[]> {
   const r = await fetch(BASE_URL);
   if (!r.ok) throw new Error(`Failed to fetch labels: ${r.status}`);
