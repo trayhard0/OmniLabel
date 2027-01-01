@@ -25,11 +25,9 @@ networkx==3.7
 numpy==2.5.3
 opentelemetry-api==1.45.0
 packaging==26.3
-pandas==3.0.6
 pydantic==2.13.5
 pydantic_core==2.46.5
 Pygments==2.21.0
-python-dateutil==2.9.0.post0
 PyYAML==6.0.3
 regex==2026.9.29
 rich==15.0.0
@@ -39,7 +37,6 @@ scipy==1.18.1
 sentence-transformers==6.2.0
 setuptools==84.2.1
 shellingham==1.5.4
-six==1.17.0
 starlette==1.7.0
 sympy==1.14.0
 threadpoolctl==3.7.0
@@ -51,5 +48,4 @@ truststore==0.10.5
 typer==0.27.3
 typing-inspection==0.4.4
 typing_extensions==4.16.0
-tzdata==2026.5
 uvicorn==0.54.0
