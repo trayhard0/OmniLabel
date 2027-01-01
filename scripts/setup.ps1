@@ -133,10 +133,11 @@ registration, which is free. Two Google pages will open. Use the Gmail account y
 
 Page 1: create the registration
   1. Sign in, and accept Google's terms if it asks. You can ignore any free trial offer.
-  2. Let it create a new project. If it asks, the app name is OmniLabel and the support email is your own.
+  2. Let it create a new project.
   3. Application type: Desktop app. Leave the AI-powered agent box unticked.
-  4. Accept the terms and click Continue.
-  5. Click Download JSON before closing that window. Google only offers it once.
+  4. Name the app OmniLabel. If it asks for a support email, use your own.
+  5. Accept the terms and click Continue.
+  6. Click Download JSON before closing that window. Google only offers it once.
 '@
     $since = Get-Date
     Read-Host 'Press Enter to open page 1' | Out-Null
