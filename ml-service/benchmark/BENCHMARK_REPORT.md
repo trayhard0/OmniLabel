@@ -317,6 +317,40 @@ The answers are simulated, and Enron with unseen senders is noisy because few em
 **When to revisit:** only with new information about a label that the scores and answers do not already
 contain. A different formula over the same inputs is unlikely to help.
 
+## Tried and Not Used: A Different Language Model
+
+bge-small-en-v1.5 against today's all-MiniLM-L6-v2. The rule was set before scoring: adopt it only if recall
+at today's precision rises by at least 3 points on average on the personal inbox and on Enron, and scoring
+takes at most 1.5 times as long. One candidate, one configuration, nothing tuned.
+
+**Result: -0.4 points on the personal inbox and +1.3 on Enron. Not adopted.**
+
+"Gain" is in points of recall after moving bge-small's cutoff to today's precision. Same splits, examples and
+question rule as the full-text test above (personal: 10 splits, Enron: 5).
+
+| Precision / recall | Personal, today | Personal, bge-small at 0.45 | Gain | Enron, today | Enron, bge-small at 0.45 | Gain |
+| --- | --- | --- | ---: | --- | --- | ---: |
+| Familiar, 5 examples | 0.930 / 0.544 | 0.916 / 0.570 | -1.3 | 0.896 / 0.223 | 0.896 / 0.211 | -1.2 |
+| Familiar, 10 examples | 0.888 / 0.737 | 0.861 / 0.773 | -1.0 | 0.852 / 0.360 | 0.861 / 0.357 | +1.1 |
+| Familiar, 5 examples + questions | 0.902 / 0.843 | 0.891 / 0.861 | +1.1 | 0.886 / 0.389 | 0.888 / 0.417 | +3.1 |
+| Familiar, 10 examples + questions | 0.895 / 0.891 | 0.879 / 0.904 | +0.4 | 0.861 / 0.478 | 0.861 / 0.496 | +1.8 |
+| Unseen, 5 examples | 0.931 / 0.303 | 0.899 / 0.338 | -1.7 | 0.862 / 0.072 | 0.880 / 0.058 | +0.8 |
+| Unseen, 10 examples | 0.875 / 0.472 | 0.832 / 0.498 | -5.4 | 0.811 / 0.148 | 0.836 / 0.140 | +1.2 |
+| Unseen, 5 examples + questions | 0.818 / 0.594 | 0.832 / 0.611 | +3.1 | 0.817 / 0.164 | 0.813 / 0.184 | +1.5 |
+| Unseen, 10 examples + questions | 0.844 / 0.671 | 0.840 / 0.690 | +1.4 | 0.781 / 0.233 | 0.791 / 0.239 | +2.0 |
+| **Average gain** (95% range) | | | **-0.4** (-1.8 to +0.7) | | | **+1.3** (-1.8 to +3.6) |
+
+- On the personal inbox bge-small finds more at the 0.45 cutoff, but only by labeling more emails.
+- With questions it gains a little in every setup (0.4 to 3.1 points). On Enron it also asks 2 to 3 more per label.
+- **The earlier test of bge-small was not fair.** It kept similarity cutoffs chosen for MiniLM. bge-small finds
+  almost any two emails similar: 99.9% of pairs pass 0.45, against 7% today, so nearly all sampled negatives
+  were dropped. Here the cutoffs were raised to 0.723 and 0.860, which filter the same share of pairs as today.
+  This used no labels.
+- **Speed** (personal inbox, milliseconds per email, one run each): 24 instead of 19 in a large scan (groups of
+  6), and 16 instead of 10 after a pause. Depending on group size it takes 1.2 to 1.9 times as long.
+- Only bge-small was tested. The other settings (such as `C` and the field weights) were chosen for MiniLM and
+  were not re-tuned, because each extra attempt on the same emails makes a lucky win more likely.
+
 ## Earlier Experiments
 
 Everything below was measured with the earlier labels, and is kept because it is how the settings were chosen.
@@ -431,6 +465,10 @@ cd ml-service
 .\.venv\Scripts\python.exe benchmark\measure_full_text.py --ideas
 # A cutoff per label (about 4 minutes; needs the private emails and Enron, --help lists the harder conditions)
 .\.venv\Scripts\python.exe benchmark\measure_cutoffs.py
+# A different language model (about 2 minutes each, personal first; then speed, about 2 minutes)
+.\.venv\Scripts\python.exe benchmark\measure_language_model.py --data personal
+.\.venv\Scripts\python.exe benchmark\measure_language_model.py --data enron
+$env:EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"; .\.venv\Scripts\python.exe benchmark\measure_speed.py; Remove-Item Env:EMBEDDING_MODEL
 # Earlier experiments
 .\.venv\Scripts\python.exe benchmark\eval_label_model.py
 .\.venv\Scripts\python.exe benchmark\ablation_study.py --stage 1
