@@ -23,7 +23,6 @@ import org.springframework.stereotype.Service;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.Callable;
@@ -1010,47 +1009,4 @@ public class GmailClient {
             return null;
         }
     }
-
-    /**
-     * Extracts full body text for richer classification if needed.
-     */
-    public String fetchFullBody(String messageId) {
-        try {
-            Message full = throttle.call(getGmail().users().messages().get("me", messageId)
-                    .setFormat("full")
-                    );
-            return extractBodyText(full.getPayload());
-        } catch (Exception e) {
-            log.warn("Full body fetch failed for {}: {}", messageId, e.getMessage());
-            return "";
-        }
-    }
-
-    private String extractBodyText(MessagePart payload) {
-        if (payload == null) return "";
-        StringBuilder sb = new StringBuilder();
-        collectTextByMime(payload, sb, "text/plain");
-        if (sb.length() == 0) {
-            StringBuilder htmlSb = new StringBuilder();
-            collectTextByMime(payload, htmlSb, "text/html");
-            sb.append(htmlSb.toString().replaceAll("<[^>]+>", " "));
-        }
-        String text = sb.toString().replaceAll("\\s+", " ").trim();
-        text = text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-                .replace("&quot;", "\"").replace("&#39;", "'");
-        return text.length() > 1500 ? text.substring(0, 1500) : text;
-    }
-
-    private void collectTextByMime(MessagePart part, StringBuilder sb, String targetMime) {
-        if (part == null) return;
-        if (targetMime.equalsIgnoreCase(part.getMimeType())
-                && part.getBody() != null && part.getBody().getData() != null) {
-            byte[] decoded = Base64.getUrlDecoder().decode(part.getBody().getData());
-            sb.append(new String(decoded, StandardCharsets.UTF_8)).append(" ");
-        }
-        if (part.getParts() != null) {
-            for (MessagePart p : part.getParts()) collectTextByMime(p, sb, targetMime);
-        }
-    }
 }
-
