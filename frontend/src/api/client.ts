@@ -1,4 +1,4 @@
-import type { AutoSync, SmartLabel, LabeledEmail, CachedEmail, PickerEmailsResponse, ReviewQueueResponse, TrainingStats, SyncResult, ReconcileResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
+import type { AppUpdate, AutoSync, SmartLabel, LabeledEmail, CachedEmail, PickerEmailsResponse, ReviewQueueResponse, TrainingStats, SyncResult, ReconcileResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
 
 const BASE_URL = "/api/labels";
 
@@ -19,6 +19,12 @@ export async function setAutoSync(update: {
     body: JSON.stringify(update),
   });
   if (!r.ok) throw new Error(`Failed to change auto-sync: ${r.status}`);
+  return r.json();
+}
+
+export async function fetchUpdate(): Promise<AppUpdate> {
+  const r = await fetch("/api/update");
+  if (!r.ok) throw new Error(`Failed to check for a new version: ${r.status}`);
   return r.json();
 }
 

@@ -142,6 +142,12 @@ export type UpdateLabelRequest = {
   isClearExistingEmails?: boolean;
 };
 
+/** Both are null when there is no newer version. */
+export interface AppUpdate {
+  version: string | null;
+  url: string | null;
+}
+
 export interface AutoSync {
   enabled: boolean;
   running: boolean;

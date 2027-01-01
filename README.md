@@ -49,6 +49,9 @@ Your emails are not sent to any outside AI service. The language model (all-Mini
 downloaded once and runs on your computer. Senders, subjects and previews are stored in a local
 database, and full email bodies are never read.
 
+When it starts, and then once a day, OmniLabel asks GitHub for the number of the latest version, so it can
+tell you about updates. The request includes nothing from your email or your labels.
+
 ## How well it works
 
 I tested it on 1,000 emails from my own inbox, using 16 labels and 10 examples per label. An AI model
@@ -112,9 +115,11 @@ Double-clicking **OmniLabel** always opens the right address. The ports it is us
 
 ### Updating
 
-Download the new version, then unblock, extract and open it the same way. It takes over from the old one,
-and you can delete the old folder afterwards. Your labels, training and Google sign-in are kept, because
-they are stored in a folder called `.omnilabel` in your user folder.
+An "Update available" button appears at the top of the page when there is a new version. It opens that
+version's page on GitHub. Download `OmniLabel.zip` there, then unblock, extract and open it the same way.
+The new version takes over from the old one, and you can delete the old folder afterwards. Your labels,
+training and Google sign-in are kept, because they are stored in a folder called `.omnilabel` in your user
+folder.
 
 ### Running it from the source code
 

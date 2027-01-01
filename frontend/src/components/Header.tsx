@@ -1,6 +1,7 @@
 import { AutoSyncMenu } from "./AutoSyncMenu";
 import { MoreIcon } from "./Icons";
 import { Menu } from "./Menu";
+import { UpdateButton } from "./UpdateButton";
 
 interface HeaderProps {
   onOpenHardResetModal: () => void;
@@ -19,6 +20,7 @@ export function Header({ onOpenHardResetModal, onAutoSyncChange, isSyncing }: He
           <span className="font-bold text-base text-gray-900">OmniLabel</span>
         </div>
 
+        <UpdateButton />
         <AutoSyncMenu onNewLabels={onAutoSyncChange} />
         <Menu
           label="More options"
