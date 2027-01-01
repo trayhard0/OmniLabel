@@ -25,6 +25,9 @@ Copy-Item "$root\OmniLabel.cmd", "$root\LICENSE" $app
 'setup', 'start', 'stop', 'startup-shortcut', 'update' | ForEach-Object { Copy-Item "$root\scripts\$_.ps1" "$app\scripts" }
 Copy-Item (Get-ChildItem "$root\backend\target\backend-*.jar" | Select-Object -First 1).FullName "$app\backend\omnilabel.jar"
 Copy-Item "$root\frontend\dist" "$app\frontend" -Recurse
+# The Windows startup shortcut gets its icon here
+New-Item -ItemType Directory "$app\frontend\public" | Out-Null
+Copy-Item "$root\frontend\public\favicon.ico" "$app\frontend\public"
 'app', 'classifier', 'config', 'embedder', 'label_model', 'vector_store' | ForEach-Object { Copy-Item "$root\ml-service\$_.py" "$app\ml-service" }
 Copy-Item "$root\ml-service\requirements.txt", "$root\ml-service\constraints.txt" "$app\ml-service"
 Set-Content "$app\version.txt" $Version -Encoding ascii
