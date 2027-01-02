@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
-import type { SmartLabel, LabeledEmail, SyncProgressEvent, EmailAuditItem, UpdateLabelRequest } from "./types";
+import type { SmartLabel, LabeledEmail, SyncProgressEvent, EmailAuditItem, RecheckChoices, UpdateLabelRequest } from "./types";
 import * as api from "./api/client";
 import { Header } from "./components/Header";
 import { EmailList } from "./components/EmailList";
@@ -10,6 +10,7 @@ import { SyncProgressDrawer } from "./components/SyncProgressDrawer";
 import { SyncAuditModal } from "./components/SyncAuditModal";
 import { HardResetModal } from "./components/HardResetModal";
 import { PickExamplesModal } from "./components/PickExamplesModal";
+import { RecheckModal } from "./components/RecheckModal";
 import { QuickReviewPanel } from "./components/QuickReviewPanel";
 import { LabelNav } from "./components/LabelNav";
 import { LabelCard } from "./components/LabelCard";
@@ -30,6 +31,7 @@ export default function App() {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isHardResetModalOpen, setIsHardResetModalOpen] = useState(false);
   const [pickExamplesLabel, setPickExamplesLabel] = useState<SmartLabel | null>(null);
+  const [recheckLabel, setRecheckLabel] = useState<SmartLabel | null>(null);
   const [hiddenReviewIds, setHiddenReviewIds] = useState<Set<number>>(new Set());
   const [reviewRefreshKey, setReviewRefreshKey] = useState(0);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -50,13 +52,14 @@ export default function App() {
   const addToast = (
     text: string,
     type: "success" | "info" | "error" = "success",
-    onUndo?: () => void
+    onUndo?: () => void,
+    duration = onUndo ? 8000 : 4500
   ) => {
     const id = `${Date.now()}-${Math.random()}`;
     setToasts((prev) => [...prev, { id, text, type, onUndo }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, onUndo ? 8000 : 4500);
+    }, duration);
   };
 
   const dismissToast = (id: string) => {
@@ -300,6 +303,35 @@ export default function App() {
     }
   };
 
+  const refreshAfterRecheck = async (labelId: number) => {
+    await loadLabels();
+    if (activeLabelIdRef.current === labelId) await loadEmails(labelId);
+    setReviewRefreshKey((k) => k + 1);
+  };
+
+  const handleApplyRecheck = async (labelId: number, choices: RecheckChoices) => {
+    const res = await api.applyRecheck(labelId, choices);
+    await refreshAfterRecheck(labelId);
+    const did = [res.added > 0 && `${res.added} added`, res.removed > 0 && `${res.removed} removed`].filter(Boolean);
+    const learned = res.rejected + res.removed > 0 ? " OmniLabel learned from your choices." : "";
+    const text = did.length > 0 ? `${did.join(", ")}.${learned}` : res.rejected > 0 ? `None added.${learned}` : "";
+    if (text) addToast(text, "success", () => handleUndoRecheck(labelId), 20000);
+    if (res.notRemoved > 0) {
+      addToast(`Gmail did not accept ${res.notRemoved} removal${res.notRemoved === 1 ? "" : "s"}. Try again later.`, "error");
+    }
+  };
+
+  const handleUndoRecheck = async (labelId: number) => {
+    try {
+      await api.undoRecheck(labelId);
+      await refreshAfterRecheck(labelId);
+      addToast("Undone. Everything is back as it was.", "info");
+    } catch (err: any) {
+      console.error("Undo re-check error:", err);
+      addToast(err.message, "error");
+    }
+  };
+
   // Sync DB with Gmail as source of truth
   const handleSyncGmail = async () => {
     if (!activeLabelId || !activeLabel || isReconciling || isSyncing) return;
@@ -526,6 +558,9 @@ export default function App() {
                   onUntag={handleUntag}
                   onConfirm={handleConfirm}
                   onViewAudit={() => setIsAuditModalOpen(true)}
+                  onRecheck={
+                    activeLabel.usesTrainedModel && !isSyncing ? () => setRecheckLabel(activeLabel) : undefined
+                  }
                   hasAudit={!!(auditReport && auditReport.length > 0)}
                   labelName={activeLabel.name}
                 />
@@ -561,6 +596,10 @@ export default function App() {
         onClose={() => setPickExamplesLabel(null)}
         onSave={handleSaveExamples}
       />
+
+      {recheckLabel && (
+        <RecheckModal label={recheckLabel} onClose={() => setRecheckLabel(null)} onApply={handleApplyRecheck} />
+      )}
 
       <HardResetModal
         isOpen={isHardResetModalOpen}

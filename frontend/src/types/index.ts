@@ -62,6 +62,28 @@ export type ReviewQueueResponse = {
   candidatesScored: number;
 };
 
+export type RecheckSuggestion = ReviewQueueItem;
+
+export type RecheckPreview = {
+  add: RecheckSuggestion[];
+  remove: RecheckSuggestion[];
+  checked: number;
+};
+
+/** reject: suggested, but the user unticked it. */
+export type RecheckChoices = {
+  add: string[];
+  reject: string[];
+  remove: string[];
+};
+
+export type RecheckResult = {
+  added: number;
+  removed: number;
+  rejected: number;
+  notRemoved: number;
+};
+
 export type TrainingStats = {
   labelId: number;
   modelVersion: number;

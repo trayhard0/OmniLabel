@@ -1,4 +1,4 @@
-import type { AppUpdate, AutoSync, SmartLabel, LabeledEmail, CachedEmail, PickerEmailsResponse, ReviewQueueResponse, TrainingStats, SyncResult, ReconcileResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
+import type { AppUpdate, AutoSync, SmartLabel, LabeledEmail, CachedEmail, PickerEmailsResponse, ReviewQueueResponse, RecheckPreview, RecheckChoices, RecheckResult, TrainingStats, SyncResult, ReconcileResult, CreateLabelRequest, UpdateLabelRequest, SyncProgressEvent } from "../types";
 
 const BASE_URL = "/api/labels";
 
@@ -186,6 +186,30 @@ export async function answerReviewItem(labelId: number, messageId: string, decis
     throw new Error(msg);
   }
   return r.json();
+}
+
+export async function fetchRecheck(labelId: number): Promise<RecheckPreview> {
+  const r = await fetch(`${BASE_URL}/${labelId}/recheck`);
+  if (!r.ok) throw new Error(`Failed to re-check: ${r.status}`);
+  return r.json();
+}
+
+export async function applyRecheck(labelId: number, choices: RecheckChoices): Promise<RecheckResult> {
+  const r = await fetch(`${BASE_URL}/${labelId}/recheck`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(choices),
+  });
+  if (r.status === 409) throw new Error("These suggestions are out of date. Close this and re-check again.");
+  if (r.status === 503) throw new Error("OmniLabel is busy labeling emails. Try again in a moment.");
+  if (!r.ok) throw new Error("Something went wrong. Close this and re-check to see where things stand.");
+  return r.json();
+}
+
+export async function undoRecheck(labelId: number): Promise<void> {
+  const r = await fetch(`${BASE_URL}/${labelId}/recheck/undo`, { method: "POST" });
+  if (r.status === 502) throw new Error("Could not reach Gmail, so nothing was undone.");
+  if (!r.ok) throw new Error("Could not undo the re-check.");
 }
 
 export async function fetchTrainingStats(labelId: number): Promise<TrainingStats> {

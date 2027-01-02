@@ -10,6 +10,7 @@ import com.omnilabel.backend.repository.LabeledEmailRepository;
 import com.omnilabel.backend.repository.SmartLabelRepository;
 import com.omnilabel.backend.service.GmailClient;
 import com.omnilabel.backend.service.LabelSyncService;
+import com.omnilabel.backend.service.RecheckService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,19 +37,22 @@ public class SmartLabelController {
     private final LabelSyncService labelSyncService;
     private final GmailClient gmailClient;
     private final com.omnilabel.backend.service.MlClient mlClient;
+    private final RecheckService recheckService;
 
     public SmartLabelController(SmartLabelRepository smartLabelRepository,
                                 LabeledEmailRepository labeledEmailRepository,
                                 com.omnilabel.backend.repository.CachedEmailRepository cachedEmailRepository,
                                 LabelSyncService labelSyncService,
                                 GmailClient gmailClient,
-                                com.omnilabel.backend.service.MlClient mlClient) {
+                                com.omnilabel.backend.service.MlClient mlClient,
+                                RecheckService recheckService) {
         this.smartLabelRepository = smartLabelRepository;
         this.labeledEmailRepository = labeledEmailRepository;
         this.cachedEmailRepository = cachedEmailRepository;
         this.labelSyncService = labelSyncService;
         this.gmailClient = gmailClient;
         this.mlClient = mlClient;
+        this.recheckService = recheckService;
     }
 
     @PostMapping("/refresh-cache")
@@ -324,6 +328,22 @@ public class SmartLabelController {
         SmartLabel updated = smartLabelRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Label not found: " + id));
         return toDto(updated);
+    }
+
+    /** What a re-check would change. Changes nothing. */
+    @GetMapping("/{id}/recheck")
+    public RecheckService.Preview previewRecheck(@PathVariable Long id) {
+        return recheckService.preview(id);
+    }
+
+    @PostMapping("/{id}/recheck")
+    public RecheckService.Applied applyRecheck(@PathVariable Long id, @RequestBody RecheckService.Choices choices) {
+        return recheckService.apply(id, choices);
+    }
+
+    @PostMapping("/{id}/recheck/undo")
+    public void undoRecheck(@PathVariable Long id) {
+        recheckService.undo(id);
     }
 
     @PostMapping("/{id}/sync")

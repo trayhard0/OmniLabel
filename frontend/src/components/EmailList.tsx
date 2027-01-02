@@ -10,6 +10,7 @@ interface EmailListProps {
   onUntag: (messageId: string) => void;
   onConfirm?: (messageId: string) => void;
   onViewAudit?: () => void;
+  onRecheck?: () => void;
   hasAudit?: boolean;
   isLoading: boolean;
   labelName: string;
@@ -20,6 +21,7 @@ export function EmailList({
   onUntag,
   onConfirm,
   onViewAudit,
+  onRecheck,
   hasAudit,
   isLoading,
   labelName,
@@ -107,6 +109,15 @@ export function EmailList({
         {hasAudit && onViewAudit && (
           <button onClick={onViewAudit} className="px-2 py-1.5 text-sm text-gray-700 hover:text-gray-900 hover:underline">
             Last scan
+          </button>
+        )}
+        {onRecheck && (
+          <button
+            onClick={onRecheck}
+            title="Score your emails again with what this label has learned since"
+            className="text-sm px-3 py-1.5 rounded border text-gray-700 bg-white border-gray-300 hover:bg-gray-50"
+          >
+            Re-check emails
           </button>
         )}
         {(unconfirmedCount > 0 || showUnverifiedOnly) && (
