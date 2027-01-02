@@ -89,6 +89,96 @@ asks fewer than the limit, because it only asks when an email nearly qualifies.
 - The averages asked are for familiar senders. For unseen senders they are 7, 13, 17 and 21.
 - The user also removes about one wrongly labeled email per label by the 20-question limit.
 
+## Re-checking Emails It Already Labeled
+
+OmniLabel scores an email once, when it arrives. Later answers change the model but not the labels it already
+gave. A re-check scores everything again and suggests two kinds of change: adding emails that now reach the 0.45
+cutoff, and removing labeled ones that fell below a lower "removal bar". The question was how low that bar should be.
+
+**Result: suggest a removal below 0.30. But adding emails is where nearly all of the benefit is. Most wrong labels
+keep a high score, so no bar finds many of them.**
+
+The simulated user starts with 5 or 10 examples and has half their mail. The rest arrives over 8 rounds of the
+app's questions, and they remove one wrong label per round. As in the app, labeled emails are never used as
+negatives but unlabeled ones are, so taking a label off can push that email's score down further. Emails the
+user picked, confirmed or rejected are never suggested, and optional labels are not counted.
+
+**Choosing the bar** (personal splits 200-203 and three Enron people, one re-check after 2, 4 or 8 rounds):
+
+| Removal bar | Personal: right | Wrong labels caught | Right labels suggested | Enron: right | Wrong labels caught | Right labels suggested |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.15 | 100% of 16 | 1% | 0.0% | 83% of 6 | 1% | 0.0% |
+| 0.20 | 100% of 41 | 3% | 0.0% | 71% of 14 | 2% | 0.1% |
+| 0.25 | 97% of 79 | 6% | 0.0% | 67% of 30 | 5% | 0.1% |
+| **0.30** | **95% of 124** | 9% | 0.0% | **67% of 46** | 7% | 0.2% |
+| 0.35 | 92% of 197 | 14% | 0.1% | 52% of 85 | 10% | 0.6% |
+| 0.40 | 85% of 320 | 21% | 0.3% | 42% of 167 | 16% | 1.5% |
+| 0.45 | 77% of 457 | 28% | 0.6% | 31% of 293 | 21% | 3.0% |
+
+The rule set beforehand was the highest bar where at least 3 in 4 suggested removals are right on both. That is
+0.15, based on 6 Enron suggestions, and it would suggest almost nothing. **So 0.30 is a judgment call, not what the
+rule picked.** It was chosen before the test below, because the user sees every suggestion first, and above it
+Enron drops to about half right.
+
+**Testing it** (personal splits 100-109 and the other four Enron people):
+
+| Removal bar | Personal: right | Wrong labels caught | Right labels suggested | Enron: right | Wrong labels caught | Right labels suggested |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.25 | 97% of 140 | 5% | 0.0% | 100% of 4 | 1% | 0.0% |
+| **0.30** | **95% of 256** | 8% | 0.0% | **62% of 16** | 3% | 0.0% |
+| 0.35 | 91% of 425 | 13% | 0.1% | 39% of 44 | 5% | 0.2% |
+| 0.45 | 77% of 928 | 24% | 0.4% | 18% of 284 | 14% | 1.5% |
+
+- **Removals are rare.** At 0.30 that is about 1 suggestion for every 11 labels on the personal inbox, and far
+  fewer on Enron. The Enron percentages rest on very few emails.
+- **Additions are common.** The same re-check suggests 2.6 emails per label on the personal inbox (73% right) and
+  0.5 on Enron (85% right).
+- **Harder conditions.** If the user never removes wrong labels by hand, suggested removals at 0.30 are 97% right
+  (personal) and 89% (Enron). If 10% of their answers are wrong, 93% and 53%, and additions fall to 63% and 77%.
+
+**Re-checking after every round** (personal splits 100-104 and 3 Enron splits). Precision and recall cover all the mail
+in the label at the end, including emails the user picked or confirmed, so they are not comparable with the tables above.
+"Reversed" is the share of suggestions that undo an earlier re-check.
+
+| | Personal (P / R) | Reversed | Enron (P / R) | Reversed |
+| --- | --- | ---: | --- | ---: |
+| Never re-checks | 0.972 / 0.896 | | 0.995 / 0.683 | |
+| Additions only, accepts all | 0.946 / 0.956 | 0.0% | 0.993 / 0.710 | 0.0% |
+| Removal bar 0.30, accepts all | 0.955 / 0.956 | 1.7% | 0.993 / 0.710 | 0.3% |
+| Removal bar 0.45, accepts all | 0.964 / 0.953 | 6.8% | 0.994 / 0.706 | 5.4% |
+| **Removal bar 0.30, unticks mistakes** | **0.983 / 0.955** | 0.2% | **0.995 / 0.708** | 0.3% |
+| Removal bar 0.45, unticks mistakes | 0.987 / 0.958 | 3.2% | 0.995 / 0.710 | 5.1% |
+
+- **Reading the list pays off.** Each unticked mistake counts as a yes or no answer. Accepting everything trades a
+  little precision for recall, while unticking mistakes gives the same recall without losing precision.
+- On Enron the gain is smaller (2.5 points of recall), because fewer emails are suggested.
+- A gap between the two bars keeps emails from going back and forth. With both at 0.45, reversals are at least
+  4 times as common.
+
+**What if the user does not read the list?** Removal bar 0.30, same splits, re-checking after every round and behaving
+the same way each time. "Removals unticked" means the user has to tick a removal for it to happen.
+
+| User | Personal (P / R) | Enron (P / R) |
+| --- | --- | --- |
+| Never re-checks | 0.972 / 0.896 | 0.995 / 0.683 |
+| Reads the list, everything ticked | 0.983 / 0.955 | 0.995 / 0.708 |
+| **Reads the list, removals unticked** | **0.983 / 0.954** | **0.996 / 0.708** |
+| Clicks Apply without reading, everything ticked | 0.955 / 0.956 | 0.993 / 0.710 |
+| Clicks Apply without reading, removals unticked | 0.946 / 0.956 | 0.993 / 0.710 |
+| Unticks half at random | 0.964 / 0.923 | 0.994 / 0.692 |
+| Unticks everything, and the app learns from it | 0.976 / 0.886 | 0.995 / 0.671 |
+
+- **More than half of the missed emails are found.** On the personal inbox, someone who reads the list (removals
+  unticked, the design chosen for the app) goes from missing 10.4% of the right emails to 4.6%. On Enron it is 31.7% to 29.2%.
+- **The worst habit is mild.** Unticking everything costs 1.0 to 1.2 points of recall, mostly because right emails are
+  turned down for good. Doing it once, after round 4, costs 0.5 to 0.6. If nothing ticked means nothing learned, the
+  result is the same as never re-checking.
+- **Leaving removals unticked costs little.** A careless user ends 0.9 points of precision lower on the personal inbox,
+  and someone who reads the list ends in the same place. In return, no label is ever removed unread.
+
+The answers are simulated, and the unticking user catches every mistake, which real users will not.
+`measure_recheck.py` reproduces everything in this section.
+
 ## Speed
 
 Whole requests to the ML service on the author's Windows PC, without Gmail's download time. The app scores
@@ -450,6 +540,12 @@ cd ml-service
 .\.venv\Scripts\python.exe benchmark\measure_questions.py --rules mix,0.15 --report --fixes 1
 # How many questions are enough (about 4 minutes)
 .\.venv\Scripts\python.exe benchmark\measure_questions.py --rules mix,0.15 --report --fixes 1 --limits 10,20,30,40
+# Re-checking labeled emails (needs the private emails and Enron; about 6 minutes, then 2 to 4 for each other line)
+.\.venv\Scripts\python.exe benchmark\measure_recheck.py
+.\.venv\Scripts\python.exe benchmark\measure_recheck.py --tuning --once
+.\.venv\Scripts\python.exe benchmark\measure_recheck.py --once --no-removals
+.\.venv\Scripts\python.exe benchmark\measure_recheck.py --once --wrong 0.1
+.\.venv\Scripts\python.exe benchmark\measure_recheck.py --careless   # about 7 minutes
 # Speed (about 2 minutes, with little else running; add --enron to use the public emails)
 .\.venv\Scripts\python.exe benchmark\measure_speed.py
 
